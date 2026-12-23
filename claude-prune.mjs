@@ -371,8 +371,12 @@ async function copilotPrune() {
   try {
     if (db && ids.length) {
       db.exec('BEGIN IMMEDIATE'); // no FK cascades in this schema — delete every keyed table explicitly
-      for (const [tbl, col] of [['turns', 'session_id'], ['checkpoints', 'session_id'], ['session_files', 'session_id'], ['session_refs', 'session_id'], ['forge_trajectory_events', 'session_id'], ['search_index', 'session_id']])
-        for (const id of ids) db.prepare(`DELETE FROM ${tbl} WHERE ${col} = ?`).run(id);
+      // discover the session-keyed tables from the live schema: Copilot adds FK'd tables between
+      // versions (assistant_usage_events broke a hard-coded list with "FOREIGN KEY constraint failed")
+      const child = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name <> 'sessions'").all()
+        .map(t => t.name).filter(t => db.prepare(`PRAGMA table_info('${t}')`).all().some(c => c.name === 'session_id'));
+      for (const tbl of child)
+        for (const id of ids) db.prepare(`DELETE FROM "${tbl}" WHERE session_id = ?`).run(id);
       for (const id of ids) db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
       db.exec('COMMIT');
     }

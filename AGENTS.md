@@ -107,7 +107,10 @@ no official Anthropic API for consumer chat data.
 - Copilot CLI store (empirically, this install): SQLite at `~/.copilot/session-store.db`,
   WAL mode. Table `sessions` (id=uuid, `updated_at` ISO-8601 string) + children
   `turns`, `checkpoints`, `session_files`, `session_refs`, `forge_trajectory_events`,
-  FTS5 `search_index` (session_id column) — NO ON DELETE CASCADE, delete explicitly.
+  `assistant_usage_events`, FTS5 `search_index` (session_id column) — NO ON DELETE CASCADE
+  and `foreign_keys` is ON, so a missed child table fails the whole delete. The table set
+  drifts between Copilot versions; the prune discovers every table with a `session_id`
+  column from `sqlite_master` + `table_info` instead of hard-coding them.
   Per-session state on disk in `~/.copilot/session-state/<uuid>/` (often orphaned when the
   DB row is already gone; `~/.copilot/vscode.session.metadata.cache.json` caches per-id
   metadata; `.session-operation-locks/` is runtime-internal). VS Code Copilot Chat
