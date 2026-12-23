@@ -7,7 +7,8 @@ Instructions for AI coding agents working in this repository.
 A single-purpose CLI that prunes a claude.ai consumer account: project-less web chats
 and archived Claude Code (`/code`) sessions. It automates claude.ai's own private
 backend API through a DevTools-attached, dedicated headless Chrome profile — there is
-no official Anthropic API for consumer chat data.
+no official Anthropic API for consumer chat data. `--chatgpt` extends the same mechanism to
+chatgpt.com chats.
 
 ## Layout
 
@@ -62,6 +63,15 @@ no official Anthropic API for consumer chat data.
    (`.session-operation-locks`) are NEVER touched. VS Code Copilot Chat files are only in
    scope when `--copilot-vscode` is explicitly passed.
 
+10. **ChatGPT (`--chatgpt`):** opt-in only, never part of a default run. Delete targets are
+   ALL non-pinned chats outside a project -- archived AND non-archived (the user asked
+   for this explicitly; do not add an archive gate). Pinned chats (`is_starred`) are KEPT --
+   the opposite of claude.ai rule 2, also by explicit user request. Chats with a project marker
+   (`gizmo_id` / `conversation_template_id` starting with `g-p-`) MUST stay excluded. The
+   bearer token from `/api/auth/session` stays in the page (`globalThis.__pruneTok`); never
+   return it to Node or log it. Same login rules as rule 7; a missing login on one site
+   must not abort the other site's prune.
+
 ## API notes (learned empirically, keep current)
 
 - Org discovery: `GET /api/organizations` → `[0].uuid`.
@@ -93,6 +103,26 @@ no official Anthropic API for consumer chat data.
   of mode, so on-disk profile persistence cannot keep the login. The tool saves cookies
   to `cookie-vault.json` in the profile dir (mode 600) after login and re-injects them
   via CDP `Storage.setCookies` at each run start.
+- ChatGPT (from public userscripts; login, listing and pagination confirmed by a logged-in
+  dry-run on 2026-12-22 -- 2158 chats, 3 pinned detected, no variant errors. The delete
+  call is confirmed: 2154 chats deleted over two `--yes` runs, pinned ones kept. The first
+  run's page went unresponsive after 1087 deletes and every later call timed out, hence
+  the 5-consecutive-failures stop in the delete loop. The project marker is still unverified):
+  session: `GET https://chatgpt.com/api/auth/session` -> `{accessToken}`; logged out it
+  still answers 200 without `accessToken` (observed). All backend calls need
+  `Authorization: Bearer <accessToken>`.
+  List: `GET /backend-api/conversations?offset=N&limit=100&order=updated&<variant>` ->
+  `{items, total}`, enumerated for `is_archived=false`, `is_archived=true`, `is_starred=true`
+  and merged by id (first variant mandatory, the others lenient but logged). An item's own
+  boolean `is_starred` is trusted; only when the field is absent does membership in the
+  `is_starred=true` listing mark it pinned.
+  Fields: `id`, `title`, `update_time`, `is_archived`, `is_starred`, `gizmo_id`.
+  Delete: `PATCH /backend-api/conversation/{id}` body `{"is_visible":false}` (no DELETE verb).
+  A page evaluate on chatgpt.com hung until the 60s CDP timeout once (cause unknown, not
+  reproducible); all ChatGPT calls go through `gptEval` (3 attempts, 30s fetch timeouts,
+  returns `{error}` instead of throwing) -- keep new ChatGPT calls on that path.
+  Unverified assumption: project chats carry a `g-p-...` gizmo id in this listing (they may
+  not be listed there at all, which is equally safe).
 - OpenCode local store (empirically, this install): SQLite at
   `~/.local/share/opencode/opencode.db`, WAL mode. Live tables: `session_v2` (children:
   `session_message`, `session_part`, `session_inbox`, `session_share`) + legacy `session`

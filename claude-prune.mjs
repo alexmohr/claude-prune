@@ -19,6 +19,9 @@
 //   --copilot                  # also prune the LOCAL GitHub Copilot CLI store (~/.copilot: session-store.db,
 //   --copilot-older-than=N     #   session-state/, metadata cache); sessions older than N days (default 10)
 //   --copilot-vscode           #   + delete stale Copilot Chat session files in VS Code workspaceStorage
+//   --chatgpt                  # also prune a chatgpt.com account: every chat outside a project, archived AND
+//                              #   non-archived; pinned chats are kept (same dedicated Chrome profile, its own
+//                              #   one-time --visible login)
 //
 // No npm deps. Node >= 22. Google Chrome at /Applications (override with PRUNE_CHROME).
 // Exit codes: 0 ok, 2 not logged in (run --visible), 3 chrome/cdp problem.
@@ -35,6 +38,9 @@ const LOG_DIR = process.env.PRUNE_LOG_DIR || path.join(path.dirname(new URL(impo
 const argv = process.argv.slice(2);
 const YES = argv.includes('--yes');
 let VISIBLE = argv.includes('--visible');
+// a human asked for a window, so waiting for a manual login is reasonable; the automatic
+// headful retry flips HEADFUL too and must never block an unattended run on a login prompt
+const INTERACTIVE = VISIBLE || argv.includes('--headful');
 let HEADFUL = argv.includes('--headful'); // run the whole prune in a visible window (Cloudflare blocks headless on some accounts)
 const SKIP_CHATS = argv.includes('--no-chats');
 const SKIP_SESSIONS = argv.includes('--no-sessions');
@@ -50,6 +56,7 @@ const CP_VSCODE = argv.includes('--copilot-vscode');   //   + old Copilot Chat s
 const CP_MAX_AGE = argv.some(a => a.startsWith('--copilot-older-than=')) ? Number(argv.find(a => a.startsWith('--copilot-older-than=')).replace(/^--copilot-older-than=/, '')) : 10;
 const CP_DB = process.env.PRUNE_COPILOT_DB || path.join(os.homedir(), '.copilot', 'session-store.db');
 const CP_HOME = path.dirname(CP_DB);
+const CHATGPT = argv.includes('--chatgpt');            // also prune chatgpt.com chats (archived and non-archived)
 const VS_WS = process.env.PRUNE_VSCODE_WS || path.join(os.homedir(), 'Library', 'Application Support', 'Code', 'User', 'workspaceStorage');
 
 fs.mkdirSync(LOG_DIR, { recursive: true });
@@ -62,7 +69,7 @@ async function cdpVersion() {
   const res = await fetch(`http://127.0.0.1:${PORT}/json/version`, { signal: AbortSignal.timeout(3000) });
   return res.json();
 }
-async function ensureChrome() {
+async function ensureChrome(startUrl) {
   try { return await cdpVersion(); } catch {}
   fs.mkdirSync(PROFILE, { recursive: true });
   const child = spawn(CHROME, [
@@ -75,7 +82,7 @@ async function ensureChrome() {
     // uniform UA for every mode; keep the version in sync with the installed Chrome.
     '--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.89 Safari/537.36',
     ...(VISIBLE || HEADFUL ? [] : ['--headless=new']),
-    'https://claude.ai/new',
+    startUrl,
   ], { detached: true, stdio: 'ignore' });
   child.unref();
   fs.writeFileSync(path.join(PROFILE, '.claude-prune.pid'), String(child.pid));
@@ -135,22 +142,22 @@ async function connectCdp(wsUrl) {
     }
   });
 }
-async function openClaudeTab() {
+async function openTab(origin, startUrl) {
   let t, deadline = Date.now() + 40000;
   while (Date.now() < deadline) {
     const { targetInfos } = await cdp('Target.getTargets');
-    t = targetInfos.find(x => x.type === 'page' && x.url.startsWith('https://claude.ai'));
-    if (!t) { await cdp('Target.createTarget', { url: 'https://claude.ai/new' }); await sleep(1500); continue; }
+    t = targetInfos.find(x => x.type === 'page' && x.url.startsWith(origin));
+    if (!t) { await cdp('Target.createTarget', { url: startUrl }); await sleep(1500); continue; }
     break;
   }
-  if (!t) throw new Error('no claude.ai tab materialized (network/offline? see the automation window with --visible)');
+  if (!t) throw new Error('no ' + origin + ' tab materialized (network/offline? see the automation window with --visible)');
   const { sessionId } = await cdp('Target.attachToTarget', { targetId: t.targetId, flatten: true });
-  // wait until the page is actually on claude.ai and loaded
+  // wait until the page is actually on the site and loaded
   for (let i = 0; i < 40; i++) {
     try {
       const r = await cdp('Runtime.evaluate', { expression: 'JSON.stringify({href:location.href,done:document.readyState==="complete"})', returnByValue: true }, sessionId);
       const s = JSON.parse(r.result.value);
-      if (s.done && s.href.startsWith('https://claude.ai')) return sessionId;
+      if (s.done && s.href.startsWith(origin)) return sessionId;
     } catch {}
     await sleep(1000);
   }
@@ -197,6 +204,57 @@ async function listArchivedSessions(sid, org) {
 const deleteSession = (sid, org, id) => evaluate(sid, `(async()=>{${hdr(org)}try{const r=await fetch('${B}/v1/code/sessions/${id}',{method:'DELETE',headers:H});return JSON.stringify({status:r.status});}catch(e){return JSON.stringify({error:String(e)});}})()`);
 
 const deleteTrigger = (sid, org, id) => evaluate(sid, `(async()=>{${hdr(org)}try{const r=await fetch('${B}/v1/code/triggers/${id}',{method:'DELETE',headers:H});return JSON.stringify({status:r.status});}catch(e){return JSON.stringify({error:String(e)});}})()`);
+
+// chatgpt.com backend calls (issued from the page so cookies apply). The bearer token from
+// /api/auth/session is parked on the page's global and only ever used there -- it never
+// crosses into Node, same as the claude.ai cookies.
+const G = 'https://chatgpt.com';
+// the token is re-minted when the global is gone: chatgpt.com can reload itself under us,
+// which wipes the page's globals
+const GH = `if(!globalThis.__pruneTok){const a=await fetch('${G}/api/auth/session',{headers:{accept:'application/json'},signal:AbortSignal.timeout(30000)});globalThis.__pruneTok=(await a.json()).accessToken||null;}const H={accept:'application/json','content-type':'application/json',authorization:'Bearer '+globalThis.__pruneTok};`;
+// A chatgpt.com evaluate has hung until the CDP timeout once (FATAL mid-run, not reproducible).
+// Every call here is idempotent, so retry, and report a failure instead of throwing out of the run.
+async function gptEval(sid, expr) {
+  let err;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await sleep(3000);
+    try { return await evaluate(sid, expr); } catch (e) { err = e; }
+  }
+  return { error: String(err && err.message || err) };
+}
+
+async function gptLoginCheck(sid) {
+  return gptEval(sid, `(async()=>{try{const r=await fetch('${G}/api/auth/session',{headers:{accept:'application/json'},signal:AbortSignal.timeout(30000)});if(r.status!==200)return JSON.stringify({ok:false,status:r.status});const j=await r.json().catch(()=>null);globalThis.__pruneTok=(j&&j.accessToken)||null;return JSON.stringify(globalThis.__pruneTok?{ok:true}:{ok:false,status:'no session'});}catch(e){return JSON.stringify({ok:false,error:String(e)});}})()`);
+}
+
+async function gptListChats(sid) {
+  const seen = new Map();
+  const notes = [];
+  // non-archived, archived and pinned are separate listings; merge by id. Only the first
+  // one is mandatory -- a failing extra variant is reported but does not abort the run.
+  const variants = ['is_archived=false', 'is_archived=true', 'is_starred=true'];
+  for (const [i, variant] of variants.entries()) {
+    for (let offset = 0, page = 0; page < 200; page++) {
+      const v = await gptEval(sid, `(async()=>{try{${GH}const r=await fetch('${G}/backend-api/conversations?offset=${offset}&limit=100&order=updated&${variant}',{headers:H,signal:AbortSignal.timeout(30000)});if(r.status!==200)return JSON.stringify({error:'http '+r.status});const j=await r.json();const arr=Array.isArray(j.items)?j.items:[];return JSON.stringify({items:arr.map(c=>({id:c.id,title:c.title||'',project:[c.gizmo_id,c.conversation_template_id].find(g=>typeof g==='string'&&g.startsWith('g-p-'))||null,archived:!!c.is_archived,starred:typeof c.is_starred==='boolean'?c.is_starred:${variant === 'is_starred=true'},updated:c.update_time||null}))});}catch(e){return JSON.stringify({error:String(e)});}})()`);
+      if (v.error) {
+        if (i === 0) return { error: v.error };
+        notes.push(variant + ': ' + v.error);
+        break;
+      }
+      for (const c of v.items) {
+        if (!c.id) continue;
+        const prev = seen.get(c.id);
+        // pinned is protection here, so a pinned sighting in any listing wins
+        if (!prev) seen.set(c.id, c); else if (c.starred) prev.starred = true;
+      }
+      if (!v.items.length) break;
+      offset += v.items.length;
+    }
+  }
+  return { total: seen.size, items: [...seen.values()], notes };
+}
+// the web client deletes by hiding: there is no DELETE verb on this resource
+const gptDeleteChat = (sid, id) => gptEval(sid, `(async()=>{try{${GH}const r=await fetch('${G}/backend-api/conversation/${encodeURIComponent(id)}',{method:'PATCH',headers:H,body:JSON.stringify({is_visible:false}),signal:AbortSignal.timeout(30000)});return JSON.stringify({status:r.status});}catch(e){return JSON.stringify({error:String(e)});}})()`);
 
 // ---------- local OpenCode session store (SQLite; no browser) ----------
 async function opencodePrune() {
@@ -403,9 +461,39 @@ async function copilotPrune() {
   } finally { if (db) { try { db.close(); } catch {} } }
 }
 
+// Shared login flow for a site living in the dedicated profile. Returns the tab session
+// and the last check result; login.ok === false means that site's session is really gone.
+async function browserLogin(site, origin, startUrl, check) {
+  const setup = async () => {
+    const ver = await ensureChrome(startUrl);
+    // one CDP connection (and one vault restore) per Chrome launch: a second site reuses both
+    if (!ws) { await connectCdp(ver.webSocketDebuggerUrl); await restoreCookieVault(); }
+    return openTab(origin, startUrl);
+  };
+  let sid = await setup();
+  let login = await check(sid);
+  if (!login.ok && !VISIBLE && !HEADFUL) {
+    // Cloudflare can bot-block headless for an account even though the profile holds a
+    // valid login. Retry once with a visible window (flashes briefly) -- NOT a re-login
+    // request; only if that also fails is the session actually gone.
+    log(site + ': login check failed headless (' + (login.status || login.error) + ') -- retrying headful...');
+    await flushBrowserState(); await killChrome(); await sleep(1000);
+    try { ws.close(); } catch {}
+    ws = null;
+    HEADFUL = true;
+    sid = await setup();
+    login = await check(sid);
+  } else if (!login.ok && INTERACTIVE) {
+    log('Chrome window is open. Log in to ' + site + ' there. Waiting up to 10 minutes...');
+    for (let i = 0; i < 200 && !login.ok; i++) { await sleep(3000); login = await check(sid); await saveCookieVault(); }
+  }
+  if (login.ok) await saveCookieVault(); // keep the vault fresh (incl. cf_clearance) for the next run
+  return { sid, login };
+}
+
 // ---------- main ----------
 async function main() {
-  log('# claude-prune ' + new Date().toISOString() + ' mode=' + (YES ? 'APPLY' : 'DRY-RUN') + (VISIBLE ? ' visible' : '') + (OPENCODE ? ' +opencode' : ''));
+  log('# claude-prune ' + new Date().toISOString() + ' mode=' + (YES ? 'APPLY' : 'DRY-RUN') + (VISIBLE ? ' visible' : '') + (OPENCODE ? ' +opencode' : '') + (CHATGPT ? ' +chatgpt' : ''));
   let exitCode = 0;
 
   // 0) local OpenCode store (no browser involved)
@@ -414,44 +502,23 @@ async function main() {
   // 0b) local GitHub Copilot CLI store (no browser involved)
   if (COPILOT) exitCode = Math.max(exitCode, await copilotPrune());
 
-  let sid = null, org = null;
+  let sid = null, org = null, claudeOk = false;
   if (!SKIP_CHATS || !SKIP_SESSIONS || IDS_FILE) {
-    const setup = async () => {
-      const ver = await ensureChrome();
-      await connectCdp(ver.webSocketDebuggerUrl);
-      await restoreCookieVault();
-      return openClaudeTab();
-    };
-    sid = await setup();
-
-    let login = await loginCheck(sid);
-    let headfulRetried = false;
-    if (!login.ok && !VISIBLE && !HEADFUL) {
-      // Cloudflare can bot-block headless for an account even though the profile holds a
-      // valid login. Retry once with a visible window (flashes briefly) — NOT a re-login
-      // request; only if that also fails is the session actually gone.
-      log('login check failed headless (' + (login.status || login.error) + ') — retrying headful...');
-      await flushBrowserState(); await killChrome(); await sleep(1000);
-      HEADFUL = true;
-      headfulRetried = true;
-      sid = await setup();
-      login = await loginCheck(sid);
+    const r = await browserLogin('claude.ai', B, B + '/new', loginCheck);
+    sid = r.sid;
+    if (!r.login.ok) {
+      // keep going: a requested chatgpt.com prune does not depend on the claude.ai login
+      log('NOT LOGGED IN (' + (r.login.status || r.login.error) + ') -- run:  ./claude-prune --visible   and log in once.');
+      if (!exitCode) exitCode = 2;
+    } else {
+      claudeOk = true;
+      org = r.login.org;
+      if (VISIBLE) log('Login OK. Continuing this run in the same Chrome window (no second login needed).');
     }
-    if (!login.ok && !headfulRetried && (VISIBLE || HEADFUL)) {
-      log('Chrome window is open. Log in to claude.ai there. Waiting up to 10 minutes...');
-      for (let i = 0; i < 200 && !login.ok; i++) { await sleep(3000); login = await loginCheck(sid); await saveCookieVault(); }
-    }
-    if (!login.ok) {
-      log('NOT LOGGED IN (' + (login.status || login.error) + ') — run:  ./claude-prune --visible   and log in once.');
-      await flushBrowserState(); await killChrome(); process.exit(exitCode || 2);
-    }
-    org = login.org;
-    await saveCookieVault(); // keep the vault fresh (incl. cf_clearance) for the next run
-    if (VISIBLE) log('Login OK. Continuing this run in the same Chrome window (no second login needed).');
   }
 
   // 1) chats
-  if (!SKIP_CHATS) {
+  if (claudeOk && !SKIP_CHATS) {
     const chats = await listChats(sid, org);
     if (chats.error) { log('CHATS: list failed: ' + chats.error); exitCode = 3; }
     else {
@@ -479,7 +546,7 @@ async function main() {
   }
 
   // 2) archived code sessions
-  if (!SKIP_SESSIONS) {
+  if (claudeOk && !SKIP_SESSIONS) {
     const s = await listArchivedSessions(sid, org);
     if (s.error) { log('SESSIONS: list failed: ' + s.error); exitCode = 3; }
     else {
@@ -513,7 +580,7 @@ async function main() {
   }
 
   // 3) optional trigger ids from an export
-  if (IDS_FILE) {
+  if (claudeOk && IDS_FILE) {
     const items = JSON.parse(fs.readFileSync(IDS_FILE, 'utf8'));
     log('TRIGGERS: known ids=' + items.length);
     if (YES) {
@@ -528,6 +595,50 @@ async function main() {
       }
       log(`  TRIGGERS deleted=${del} alreadyGone=${gone} failed=${fail}`);
       if (fail) exitCode = 3;
+    }
+  }
+
+  // 4) chatgpt.com chats: archived AND non-archived; project and pinned chats excluded
+  if (CHATGPT) {
+    const r = await browserLogin('chatgpt.com', G, G + '/', gptLoginCheck);
+    if (!r.login.ok) {
+      log('CHATGPT: NOT LOGGED IN (' + (r.login.status || r.login.error) + ') -- run:  ./claude-prune --chatgpt --visible   and log in to chatgpt.com once.');
+      if (!exitCode) exitCode = 2;
+    } else {
+      if (VISIBLE) log('CHATGPT: login OK. Continuing this run in the same Chrome window.');
+      const chats = await gptListChats(r.sid);
+      if (chats.error) { log('CHATGPT: list failed: ' + chats.error); exitCode = 3; }
+      else {
+        for (const n of chats.notes) log('CHATGPT: listing variant failed (chats only it returns are missed): ' + n);
+        const isTarget = c => !c.project && !c.starred && !KEEP.some(k => c.title === k);
+        const keepP = chats.items.filter(c => c.project);
+        const keepS = chats.items.filter(c => !c.project && c.starred);
+        const keepN = chats.items.filter(c => !c.project && !c.starred && KEEP.some(k => c.title === k));
+        const targets = chats.items.filter(isTarget);
+        log(`CHATGPT: total=${chats.total} keep(project)=${keepP.length} keep(pinned)=${keepS.length} keep(--keep)=${keepN.length} target=${targets.length} (of which archived=${targets.filter(c => c.archived).length})`);
+        for (const c of keepP) log('  KEEP(project): ' + c.title);
+        for (const c of keepS) log('  KEEP(pinned): ' + c.title);
+        if (YES) {
+          let ok = 0, gone = 0, fail = 0, streak = 0;
+          for (const c of targets) {
+            // a dead page fails every call after ~3 minutes of retries each: one run sat in that
+            // state for 198 chats, so give up on the step instead of grinding through the rest
+            if (streak >= 5) { log(`  CHATGPT: ${streak} consecutive failures -- page unresponsive, stopping; ${targets.length - ok - gone - fail} targets not attempted. Re-run to continue.`); exitCode = 3; break; }
+            let res = await gptDeleteChat(r.sid, c.id);
+            if (res.status === 429 || res.status >= 500) { await sleep(2500); res = await gptDeleteChat(r.sid, c.id); }
+            if (res.status >= 200 && res.status < 300) { ok++; streak = 0; log('  DELETED ' + c.id + ' ' + c.title.slice(0, 60)); }
+            else if (res.status === 404) { gone++; streak = 0; log('  ALREADY_GONE ' + c.id); }
+            else { fail++; streak++; log('  FAILED ' + c.id + ' ' + JSON.stringify(res)); }
+            await sleep(300);
+          }
+          const after = streak >= 5 ? { error: 'not checked' } : await gptListChats(r.sid);
+          const left = after.error ? after.error : after.items.filter(isTarget).length;
+          log(`  CHATGPT DELETED=${ok} ALREADY_GONE=${gone} FAILED=${fail} remainingTargets=${left}`);
+          if (fail) exitCode = 3;
+        } else {
+          log('  (dry-run) first 15 targets: ' + JSON.stringify(targets.slice(0, 15).map(c => c.title || '(untitled)')));
+        }
+      }
     }
   }
 

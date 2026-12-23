@@ -1,8 +1,9 @@
 # claude-prune
 
 Recurring privacy cleanup for a **claude.ai consumer account** plus the local agent
-session stores on your machine (**OpenCode**, **Copilot CLI**). Cloud targets are driven
-through claude.ai's own API via a dedicated, headless Chrome profile; local stores are
+session stores on your machine (**OpenCode**, **Copilot CLI**), and optionally a
+**chatgpt.com account** (`--chatgpt`). Cloud targets are driven
+through each site's own web API via a dedicated, headless Chrome profile; local stores are
 pruned directly (no browser). No npm dependencies, Node ≥ 22 (`--opencode` needs ≥ 22.13
 for `node:sqlite`).
 
@@ -21,12 +22,14 @@ for `node:sqlite`).
 | Web chats | every chat **not attached to a project** is deleted — regardless of whether it is normal, **archived, or pinned/starred** (project chats are never in scope; add `--keep="name"` for exceptions). Pinned chats live in a separate UI/API grouping, so they are enumerated from three sources (sidebar, archived, starred) and merged |
 | Claude Code sessions (`/code`) | every **archived** session is deleted; active sessions are never touched. `--sessions-older-than=N` additionally protects archived sessions last updated less than N days ago |
 | Routines/triggers | session-bound one-shots cascade-delete with their sessions automatically; optionally pass `--ids=<ids.json>` to verify/delete a known id list directly |
+| ChatGPT chats (`--chatgpt`) | every chat **outside a project** is deleted -- **non-archived and archived alike** (unlike Claude Code sessions there is no archive gate). **Pinned chats** and chats inside a ChatGPT project are kept; custom-GPT chats are deleted; `--keep="title"` applies here too. Needs its own one-time login to chatgpt.com in the same dedicated profile |
 | OpenCode local store (`--opencode`) | sessions in `~/.local/share/opencode/opencode.db` (legacy + `session_v2` tables) whose `time_updated` is ≥ `--opencode-older-than=N` days ago (default 10) are deleted with all their messages/parts/todos/blobs and `storage/session_diff` files; descendant sessions cascade; **the session running the prune (and its whole lineage) is never touched**, and sessions updated < N days ago (which covers live ones) are protected. `--opencode-vacuum` reclaims DB file space afterwards |
 | Copilot CLI local store (`--copilot`) | sessions in `~/.copilot/session-store.db` older than `--copilot-older-than=N` days (default 10), with their turns/checkpoints/files/refs/trajectory/search-index rows, plus `session-state/<id>/` dirs, plus orphaned (no-DB-row) `session-state/` dirs older than N days, plus their metadata-cache entries. Hidden dot-dirs (`.session-operation-locks`) are never touched. `--copilot-vscode` additionally deletes Copilot Chat `chatSessions/*.json` files older than N days in VS Code `workspaceStorage` |
 
 Important distinctions:
-- **Pinning a chat does NOT protect it** from pruning — use `--keep="exact title"`.
+- **Pinning a claude.ai chat does NOT protect it** from pruning — use `--keep="exact title"`. On ChatGPT, pinned chats ARE kept.
 - Chats are pruned by **project attachment**; code sessions are pruned by **archive state**.
+- `--chatgpt` is opt-in and deletes **all** non-project, non-pinned ChatGPT chats, active ones included.
 
 ## Setup (one-time login — the ONLY interactive step)
 
@@ -42,6 +45,11 @@ claude.ai's session cookie is session-only and Chrome would otherwise discard it
 close — so later runs work fully headless with no login at all. If a headless run gets a
 Cloudflare bot-block, the tool automatically retries once with a brief visible window;
 you only ever need `--visible` again when the vault itself has expired.
+
+ChatGPT needs a separate one-time login in the same window:
+`./claude-prune --chatgpt --visible` (add `--no-chats --no-sessions` to skip the claude.ai
+part). A missing login on one site does not stop the other site's prune; the run then
+exits `2`.
 
 The Chrome profile lives at `~/.claude-prune-profile` (separate from your everyday Chrome).
 Never open that profile folder in another Chrome while the tool runs (one Chrome per
@@ -60,6 +68,8 @@ profile dir).
 ./claude-prune --opencode --no-chats --no-sessions        # dry-run the LOCAL OpenCode store only (no browser at all)
 ./claude-prune --opencode --no-chats --no-sessions --yes --opencode-older-than=10 --opencode-vacuum
 ./claude-prune --copilot --copilot-vscode --no-chats --no-sessions   # dry-run the LOCAL Copilot CLI + VS Code chat stores
+./claude-prune --chatgpt                                  # dry-run claude.ai AND chatgpt.com
+./claude-prune --chatgpt --no-chats --no-sessions --yes   # delete ChatGPT chats only (archived and non-archived)
 ```
 
 `--headful` runs the whole flow with a visible Chrome window. The tool already falls back
@@ -85,7 +95,8 @@ Prefer running the dry-run once first; `--yes` is irreversible in the app
 ## Login expiry
 
 Claude sessions last weeks to months. On expiry the tool exits `2` with:
-`NOT LOGGED IN — run: ./claude-prune --visible` — do that once, log in, done.
+`NOT LOGGED IN -- run: ./claude-prune --visible` — do that once, log in, done.
+For ChatGPT the line is prefixed `CHATGPT:` and asks for `--chatgpt --visible`.
 
 ## Environment overrides
 
@@ -108,6 +119,10 @@ Claude sessions last weeks to months. On expiry the tool exits `2` with:
 
 - Chats attached to a project are structurally excluded from the delete targets.
 - Only sessions with `status=archived` are deleted.
+- ChatGPT: chats whose `gizmo_id` marks a project (`g-p-...`) are excluded from the delete
+  targets, as are pinned chats (`is_starred`). Check the first `--chatgpt` dry-run's
+  `keep(project)` and `keep(pinned)` counts against your
+  account before using `--yes`.
 - Anthropic retention carve-outs outlive this tool: flagged content (up to 2y),
   trust & safety scores (up to 7y), training-pipeline data (up to 5y if model
   improvement was enabled). For account-level records consult Anthropic's privacy
