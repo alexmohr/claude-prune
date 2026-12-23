@@ -70,7 +70,13 @@ profile dir).
 ./claude-prune --copilot --copilot-vscode --no-chats --no-sessions   # dry-run the LOCAL Copilot CLI + VS Code chat stores
 ./claude-prune --chatgpt                                  # dry-run claude.ai AND chatgpt.com
 ./claude-prune --chatgpt --no-chats --no-sessions --yes   # delete ChatGPT chats only (archived and non-archived)
+./claude-prune --all                                      # dry-run EVERYTHING: claude.ai + chatgpt.com + OpenCode + Copilot CLI
+./claude-prune --all --yes                                # delete everything in one run
 ```
+
+`--all` is shorthand for `--opencode --copilot --chatgpt` on top of the default claude.ai
+prune. It does not imply `--yes`, `--copilot-vscode` or `--opencode-vacuum` -- pass those
+explicitly.
 
 `--headful` runs the whole flow with a visible Chrome window. The tool already falls back
 to this automatically when a headless login check hits a Cloudflare bot-block, so use the

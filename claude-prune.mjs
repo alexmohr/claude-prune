@@ -22,6 +22,7 @@
 //   --chatgpt                  # also prune a chatgpt.com account: every chat outside a project, archived AND
 //                              #   non-archived; pinned chats are kept (same dedicated Chrome profile, its own
 //                              #   one-time --visible login)
+//   --all                      # shorthand for --opencode --copilot --chatgpt (still a dry-run without --yes)
 //
 // No npm deps. Node >= 22. Google Chrome at /Applications (override with PRUNE_CHROME).
 // Exit codes: 0 ok, 2 not logged in (run --visible), 3 chrome/cdp problem.
@@ -37,6 +38,8 @@ const CHROME = process.env.PRUNE_CHROME || '/Applications/Google Chrome.app/Cont
 const LOG_DIR = process.env.PRUNE_LOG_DIR || path.join(path.dirname(new URL(import.meta.url).pathname), 'logs');
 const argv = process.argv.slice(2);
 const YES = argv.includes('--yes');
+// shorthand for every opt-in target; deliberately NOT --yes, --copilot-vscode or --opencode-vacuum
+const ALL = argv.includes('--all');
 let VISIBLE = argv.includes('--visible');
 // a human asked for a window, so waiting for a manual login is reasonable; the automatic
 // headful retry flips HEADFUL too and must never block an unattended run on a login prompt
@@ -47,16 +50,16 @@ const SKIP_SESSIONS = argv.includes('--no-sessions');
 const KEEP = (argv.find(a => a.startsWith('--keep=')) || '').replace(/^--keep=/, '').split(',').map(s => s.trim()).filter(Boolean);
 const IDS_FILE = (argv.find(a => a.startsWith('--ids=')) || '').replace(/^--ids=/, '');
 const SESS_MAX_AGE = argv.some(a => a.startsWith('--sessions-older-than=')) ? Number(argv.find(a => a.startsWith('--sessions-older-than=')).replace(/^--sessions-older-than=/, '')) : null;
-const OPENCODE = argv.includes('--opencode');           // also prune the local OpenCode session store (no browser)
+const OPENCODE = ALL || argv.includes('--opencode');           // also prune the local OpenCode session store (no browser)
 const OPENCODE_VACUUM = argv.includes('--opencode-vacuum');
 const OC_MAX_AGE = argv.some(a => a.startsWith('--opencode-older-than=')) ? Number(argv.find(a => a.startsWith('--opencode-older-than=')).replace(/^--opencode-older-than=/, '')) : 10;
 const OC_DB = process.env.PRUNE_OPENCODE_DB || path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'opencode', 'opencode.db');
-const COPILOT = argv.includes('--copilot');            // also prune the local GitHub Copilot CLI store (~/.copilot)
+const COPILOT = ALL || argv.includes('--copilot');            // also prune the local GitHub Copilot CLI store (~/.copilot)
 const CP_VSCODE = argv.includes('--copilot-vscode');   //   + old Copilot Chat sessions from VS Code workspaceStorage
 const CP_MAX_AGE = argv.some(a => a.startsWith('--copilot-older-than=')) ? Number(argv.find(a => a.startsWith('--copilot-older-than=')).replace(/^--copilot-older-than=/, '')) : 10;
 const CP_DB = process.env.PRUNE_COPILOT_DB || path.join(os.homedir(), '.copilot', 'session-store.db');
 const CP_HOME = path.dirname(CP_DB);
-const CHATGPT = argv.includes('--chatgpt');            // also prune chatgpt.com chats (archived and non-archived)
+const CHATGPT = ALL || argv.includes('--chatgpt');            // also prune chatgpt.com chats (archived and non-archived)
 const VS_WS = process.env.PRUNE_VSCODE_WS || path.join(os.homedir(), 'Library', 'Application Support', 'Code', 'User', 'workspaceStorage');
 
 fs.mkdirSync(LOG_DIR, { recursive: true });
@@ -493,7 +496,7 @@ async function browserLogin(site, origin, startUrl, check) {
 
 // ---------- main ----------
 async function main() {
-  log('# claude-prune ' + new Date().toISOString() + ' mode=' + (YES ? 'APPLY' : 'DRY-RUN') + (VISIBLE ? ' visible' : '') + (OPENCODE ? ' +opencode' : '') + (CHATGPT ? ' +chatgpt' : ''));
+  log('# claude-prune ' + new Date().toISOString() + ' mode=' + (YES ? 'APPLY' : 'DRY-RUN') + (VISIBLE ? ' visible' : '') + (OPENCODE ? ' +opencode' : '') + (COPILOT ? ' +copilot' : '') + (CHATGPT ? ' +chatgpt' : ''));
   let exitCode = 0;
 
   // 0) local OpenCode store (no browser involved)

@@ -72,6 +72,9 @@ chatgpt.com chats.
    return it to Node or log it. Same login rules as rule 7; a missing login on one site
    must not abort the other site's prune.
 
+11. **`--all`** only switches on the opt-in targets (`--opencode --copilot --chatgpt`). It MUST
+   NOT imply `--yes`, `--copilot-vscode` or `--opencode-vacuum`.
+
 ## API notes (learned empirically, keep current)
 
 - Org discovery: `GET /api/organizations` → `[0].uuid`.
