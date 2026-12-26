@@ -115,10 +115,14 @@ chatgpt.com chats.
   still answers 200 without `accessToken` (observed). All backend calls need
   `Authorization: Bearer <accessToken>`.
   List: `GET /backend-api/conversations?offset=N&limit=100&order=updated&<variant>` ->
-  `{items, total}`, enumerated for `is_archived=false`, `is_archived=true`, `is_starred=true`
-  and merged by id (first variant mandatory, the others lenient but logged). An item's own
+  `{items, total}`, enumerated for `is_archived=false`, `is_archived=true`, `is_starred=true`,
+  `is_archived=false&is_starred=false`, `is_archived=true&is_starred=false` and merged by id (first variant mandatory, the others lenient but logged). An item's own
   boolean `is_starred` is trusted; only when the field is absent does membership in the
   `is_starred=true` listing mark it pinned.
+  The `is_starred=false` listings are required: on 2026-12-25 `is_archived=false` (and no filter
+  at all) returned only the 3 pinned chats, while `is_archived=false&is_starred=false` paged
+  through 94 more. Their items carry `is_starred: null`. `total` is unreliable (it said 29 there):
+  page until an empty page, never stop at `total`.
   Fields: `id`, `title`, `update_time`, `is_archived`, `is_starred`, `gizmo_id`.
   Delete: `PATCH /backend-api/conversation/{id}` body `{"is_visible":false}` (no DELETE verb).
   A page evaluate on chatgpt.com hung until the 60s CDP timeout once (cause unknown, not

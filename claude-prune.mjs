@@ -235,7 +235,9 @@ async function gptListChats(sid) {
   const notes = [];
   // non-archived, archived and pinned are separate listings; merge by id. Only the first
   // one is mandatory -- a failing extra variant is reported but does not abort the run.
-  const variants = ['is_archived=false', 'is_archived=true', 'is_starred=true'];
+  // The is_starred=false listings are not redundant: without that filter the backend has
+  // returned only the pinned chats while 94 others still existed.
+  const variants = ['is_archived=false', 'is_archived=true', 'is_starred=true', 'is_archived=false&is_starred=false', 'is_archived=true&is_starred=false'];
   for (const [i, variant] of variants.entries()) {
     for (let offset = 0, page = 0; page < 200; page++) {
       const v = await gptEval(sid, `(async()=>{try{${GH}const r=await fetch('${G}/backend-api/conversations?offset=${offset}&limit=100&order=updated&${variant}',{headers:H,signal:AbortSignal.timeout(30000)});if(r.status!==200)return JSON.stringify({error:'http '+r.status});const j=await r.json();const arr=Array.isArray(j.items)?j.items:[];return JSON.stringify({items:arr.map(c=>({id:c.id,title:c.title||'',project:[c.gizmo_id,c.conversation_template_id].find(g=>typeof g==='string'&&g.startsWith('g-p-'))||null,archived:!!c.is_archived,starred:typeof c.is_starred==='boolean'?c.is_starred:${variant === 'is_starred=true'},updated:c.update_time||null}))});}catch(e){return JSON.stringify({error:String(e)});}})()`);
