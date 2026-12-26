@@ -72,8 +72,13 @@ chatgpt.com chats.
    return it to Node or log it. Same login rules as rule 7; a missing login on one site
    must not abort the other site's prune.
 
-11. **`--all`** only switches on the opt-in targets (`--opencode --copilot --chatgpt`). It MUST
+11. **`--all`** only switches on the opt-in targets (`--artifacts --opencode --copilot --chatgpt`). It MUST
    NOT imply `--yes`, `--copilot-vscode` or `--opencode-vacuum`.
+
+12. **Artifacts (`--artifacts`):** opt-in only, never part of a default run -- the delete is permanent
+   and immediate when the account's artifact trash is off. Targets are ONLY artifacts with
+   `rel === 'mine'`, `deletable === true`, not `starred`, and `audience === 'owner'`. Shared or
+   public ones, and any unknown `audience` value, are KEPT.
 
 ## API notes (learned empirically, keep current)
 
@@ -96,6 +101,15 @@ chatgpt.com chats.
   has 404'd for the same account state that leaves DELETE working.
 - A "Channel Root" agent (`/v1/code/agents`) CANNOT be deleted (`cannot_delete_root_agent`)
   — do not add agent deletion.
+- Artifacts (observed 2026-12-26; the listing is confirmed by a dry-run, the delete call is read from
+  the web client's JS and NOT yet exercised): every call needs the header `X-Frame-CP: go`, without
+  it the backend answers 404 `not_found_error`.
+  List: `GET /api/frame/artifacts?rel=mine&limit=100&org={org}` -> `{artifacts, next_page_token}`,
+  next page via `&page_token=`. Fields: `id`, `title`, `rel`, `audience` (`owner`, `public` seen),
+  `deletable`, `starred` (absent on every row of an account without pinned artifacts), `updated_at`.
+  Delete: `DELETE /api/frame/{id}?org={org}`; 409 with `reason: "in_trash"` means already trashed.
+  Trash: `GET /api/frame/trash?org={org}` -> `{enabled, days, items}` (`enabled: false` here);
+  the client trashes via `POST /api/frame/trash/artifacts/{id}`.
 - 429/5xx: retry once after ≥ 2s; keep pacing ≥ 250ms between deletes.
 - Cloudflare may bot-block headless Chrome (403 "Just a moment..." HTML on
   `/api/organizations`). Two empirically confirmed triggers, both handled: (a) UA —

@@ -22,7 +22,8 @@
 //   --chatgpt                  # also prune a chatgpt.com account: every chat outside a project, archived AND
 //                              #   non-archived; pinned chats are kept (same dedicated Chrome profile, its own
 //                              #   one-time --visible login)
-//   --all                      # shorthand for --opencode --copilot --chatgpt (still a dry-run without --yes)
+//   --artifacts                # also delete your own published claude.ai artifacts (pinned and shared ones are kept)
+//   --all                      # shorthand for --artifacts --opencode --copilot --chatgpt (still a dry-run without --yes)
 //
 // No npm deps. Node >= 22. Google Chrome at /Applications (override with PRUNE_CHROME).
 // Exit codes: 0 ok, 2 not logged in (run --visible), 3 chrome/cdp problem.
@@ -59,6 +60,7 @@ const CP_VSCODE = argv.includes('--copilot-vscode');   //   + old Copilot Chat s
 const CP_MAX_AGE = argv.some(a => a.startsWith('--copilot-older-than=')) ? Number(argv.find(a => a.startsWith('--copilot-older-than=')).replace(/^--copilot-older-than=/, '')) : 10;
 const CP_DB = process.env.PRUNE_COPILOT_DB || path.join(os.homedir(), '.copilot', 'session-store.db');
 const CP_HOME = path.dirname(CP_DB);
+const ARTIFACTS = ALL || argv.includes('--artifacts');        // also prune the user's own published claude.ai artifacts
 const CHATGPT = ALL || argv.includes('--chatgpt');            // also prune chatgpt.com chats (archived and non-archived)
 const VS_WS = process.env.PRUNE_VSCODE_WS || path.join(os.homedir(), 'Library', 'Application Support', 'Code', 'User', 'workspaceStorage');
 
@@ -207,6 +209,22 @@ async function listArchivedSessions(sid, org) {
 const deleteSession = (sid, org, id) => evaluate(sid, `(async()=>{${hdr(org)}try{const r=await fetch('${B}/v1/code/sessions/${id}',{method:'DELETE',headers:H});return JSON.stringify({status:r.status});}catch(e){return JSON.stringify({error:String(e)});}})()`);
 
 const deleteTrigger = (sid, org, id) => evaluate(sid, `(async()=>{${hdr(org)}try{const r=await fetch('${B}/v1/code/triggers/${id}',{method:'DELETE',headers:H});return JSON.stringify({status:r.status});}catch(e){return JSON.stringify({error:String(e)});}})()`);
+
+// The artifact backend answers 404 to every call that lacks the X-Frame-CP header.
+const FH = `const H={accept:'application/json','X-Frame-CP':'go'};`;
+async function listArtifacts(sid, org) {
+  const seen = new Map();
+  let token = '';
+  for (let page = 0; page < 200; page++) {
+    const v = await evaluate(sid, `(async()=>{try{${FH}const r=await fetch('${B}/api/frame/artifacts?rel=mine&limit=100&org=${org}${token ? '&page_token=' + encodeURIComponent(token) : ''}',{headers:H,signal:AbortSignal.timeout(30000)});if(r.status!==200)return JSON.stringify({error:'http '+r.status});const j=await r.json();if(!Array.isArray(j.artifacts))return JSON.stringify({error:'unexpected response shape'});return JSON.stringify({next:j.next_page_token||'',items:j.artifacts.map(a=>({id:a.id,title:a.title||'',mine:a.rel==='mine',deletable:a.deletable===true,starred:!!a.starred,audience:a.audience||'unknown',updated:a.updated_at||null}))});}catch(e){return JSON.stringify({error:String(e)});}})()`);
+    if (v.error) return { error: v.error };
+    for (const a of v.items) if (a.id) seen.set(a.id, a);
+    if (!v.next) return { total: seen.size, items: [...seen.values()] };
+    token = v.next;
+  }
+  return { error: 'listing did not end after 200 pages' };
+}
+const deleteArtifact = (sid, org, id) => evaluate(sid, `(async()=>{try{${FH}const r=await fetch('${B}/api/frame/${encodeURIComponent(id)}?org=${org}',{method:'DELETE',headers:H,signal:AbortSignal.timeout(30000)});const j=await r.json().catch(()=>null);return JSON.stringify({status:r.status,reason:(j&&j.reason)||undefined});}catch(e){return JSON.stringify({error:String(e)});}})()`);
 
 // chatgpt.com backend calls (issued from the page so cookies apply). The bearer token from
 // /api/auth/session is parked on the page's global and only ever used there -- it never
@@ -498,7 +516,7 @@ async function browserLogin(site, origin, startUrl, check) {
 
 // ---------- main ----------
 async function main() {
-  log('# claude-prune ' + new Date().toISOString() + ' mode=' + (YES ? 'APPLY' : 'DRY-RUN') + (VISIBLE ? ' visible' : '') + (OPENCODE ? ' +opencode' : '') + (COPILOT ? ' +copilot' : '') + (CHATGPT ? ' +chatgpt' : ''));
+  log('# claude-prune ' + new Date().toISOString() + ' mode=' + (YES ? 'APPLY' : 'DRY-RUN') + (VISIBLE ? ' visible' : '') + (OPENCODE ? ' +opencode' : '') + (COPILOT ? ' +copilot' : '') + (ARTIFACTS ? ' +artifacts' : '') + (CHATGPT ? ' +chatgpt' : ''));
   let exitCode = 0;
 
   // 0) local OpenCode store (no browser involved)
@@ -508,7 +526,7 @@ async function main() {
   if (COPILOT) exitCode = Math.max(exitCode, await copilotPrune());
 
   let sid = null, org = null, claudeOk = false;
-  if (!SKIP_CHATS || !SKIP_SESSIONS || IDS_FILE) {
+  if (!SKIP_CHATS || !SKIP_SESSIONS || IDS_FILE || ARTIFACTS) {
     const r = await browserLogin('claude.ai', B, B + '/new', loginCheck);
     sid = r.sid;
     if (!r.login.ok) {
@@ -603,7 +621,41 @@ async function main() {
     }
   }
 
-  // 4) chatgpt.com chats: archived AND non-archived; project and pinned chats excluded
+  // 4) the user's own published artifacts; pinned and shared ones excluded
+  if (claudeOk && ARTIFACTS) {
+    const arts = await listArtifacts(sid, org);
+    if (arts.error) { log('ARTIFACTS: list failed: ' + arts.error); exitCode = 3; }
+    else {
+      // deletion is immediate and breaks the link for everyone, so anything not provably
+      // private to the owner (including an audience value we do not know) is kept
+      const keepReason = a => !a.mine || !a.deletable ? 'not deletable' : a.starred ? 'pinned' : a.audience !== 'owner' ? 'shared: ' + a.audience : KEEP.includes(a.title) ? '--keep' : null;
+      const isTarget = a => !keepReason(a);
+      const targets = arts.items.filter(isTarget);
+      log(`ARTIFACTS: total=${arts.total} keep=${arts.total - targets.length} target=${targets.length}`);
+      for (const a of arts.items) if (!isTarget(a)) log(`  KEEP(${keepReason(a)}): ` + a.title);
+      if (YES) {
+        let ok = 0, gone = 0, fail = 0;
+        for (const a of targets) {
+          let r = await deleteArtifact(sid, org, a.id);
+          if (r.status === 429 || r.status >= 500) { await sleep(2500); r = await deleteArtifact(sid, org, a.id); }
+          if (r.status >= 200 && r.status < 300) { ok++; log('  DELETED ' + a.id + ' ' + a.title.slice(0, 60)); }
+          else if (r.status === 404 || (r.status === 409 && r.reason === 'in_trash')) { gone++; log('  ALREADY_GONE ' + a.id); }
+          else { fail++; log('  FAILED ' + a.id + ' ' + JSON.stringify(r)); }
+          await sleep(300);
+        }
+        // the backend 404s malformed requests too, so ALREADY_GONE alone proves nothing: re-list
+        const after = await listArtifacts(sid, org);
+        const left = after.error ? after.error : after.items.filter(isTarget).length;
+        log(`  ARTIFACTS DELETED=${ok} ALREADY_GONE=${gone} FAILED=${fail} remainingTargets=${left}`);
+        if (fail || left !== 0) exitCode = 3;
+      } else {
+        for (const a of targets) log('  TARGET: ' + (a.updated || '').slice(0, 10) + '  ' + (a.title || '(untitled)'));
+        log(`  (dry-run) ${targets.length} artifacts would be permanently deleted.`);
+      }
+    }
+  }
+
+  // 5) chatgpt.com chats: archived AND non-archived; project and pinned chats excluded
   if (CHATGPT) {
     const r = await browserLogin('chatgpt.com', G, G + '/', gptLoginCheck);
     if (!r.login.ok) {
