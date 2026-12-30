@@ -2,9 +2,9 @@
 // claude-prune — recurring privacy cleanup for a claude.ai consumer account.
 //
 // What it does (mirrors the manual cleanup of 2026-11-02):
-//   1. Chats:    deletes every chat NOT attached to a project (chats with project_uuid are always kept;
+//   1. Chats:    deletes every chat past the age limit NOT attached to a project (chats with project_uuid are always kept;
 //                additional name-based keeps via --keep="exact name,another")
-//   2. Sessions: deletes every ARCHIVED Claude Code (claude.ai/code) session; active sessions untouched
+//   2. Sessions: deletes every ARCHIVED Claude Code (claude.ai/code) session past the age limit; active sessions untouched
 //   3. Triggers: optional — verifies/deletes trigger ids from a data-export routines file (--ids=export_routines.json)
 //
 // Login model: dedicated Chrome profile.
@@ -12,7 +12,10 @@
 //   ./claude-prune             # dry-run: print what would be deleted, change nothing
 //   ./claude-prune --yes       # actually delete
 //   --headful                  # run the whole flow in a visible window (needed while Cloudflare blocks headless)
-//   --sessions-older-than=N    # only delete archived code sessions last updated >= N days ago
+//   --older-than=N             # age limit for EVERY target, cloud and local: only items last updated >= N days ago
+//                              #   are deleted (default 10); the --<target>-older-than flags override it. Not
+//                              #   applied to --ids and --stored-sessions
+//   --sessions-older-than=N    # age limit for archived code sessions only
 //   --opencode                 # also prune the LOCAL OpenCode store (~/.local/share/opencode/opencode.db):
 //   --opencode-older-than=N    #   sessions last updated >= N days ago (default 10); the current session and its
 //   --opencode-vacuum          #   lineage are always kept; --opencode-vacuum reclaims DB space afterwards
@@ -26,7 +29,8 @@
 //                              #   one-time --visible login)
 //   --artifacts                # also delete your own published claude.ai artifacts whose Claude Code session is
 //                              #   archived or deleted (pinned, shared and session-less ones are kept)
-//   --stored-sessions          # also request deletion of ALL server-side copies of your Claude Code sessions
+//   --stored-sessions          # also request deletion of ALL server-side copies of your Claude Code sessions; no age
+//                              #   limit possible, so --all leaves it out when --older-than=N is given
 //   --all                      # shorthand for --artifacts --stored-sessions --opencode --copilot --claude-code --chatgpt
 //                              #   (still a dry-run without --yes)
 //
@@ -64,20 +68,29 @@ const days = (flag, fallback) => {
   if (!/^\d+(\.\d+)?$/.test(value)) { console.error(`${flag} needs a number of days, e.g. ${flag}=10 (got "${arg}")`); process.exit(1); }
   return Number(value);
 };
-const SESS_MAX_AGE = days('--sessions-older-than', null);
+const AGE_ARG = days('--older-than', null);
+const MAX_AGE = AGE_ARG ?? 10; // one default for cloud and local targets; the per-target flags override it
+const SESS_MAX_AGE = days('--sessions-older-than', MAX_AGE);
+// an item without a readable date is always kept
+const oldEnough = (updated, maxAge) => {
+  const t = Date.parse(updated || '');
+  return Number.isFinite(t) && t < Date.now() - maxAge * 86400e3;
+};
 const OPENCODE = ALL || argv.includes('--opencode');           // also prune the local OpenCode session store (no browser)
 const OPENCODE_VACUUM = argv.includes('--opencode-vacuum');
-const OC_MAX_AGE = days('--opencode-older-than', 10);
+const OC_MAX_AGE = days('--opencode-older-than', MAX_AGE);
 const OC_DB = process.env.PRUNE_OPENCODE_DB || path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'opencode', 'opencode.db');
 const COPILOT = ALL || argv.includes('--copilot');            // also prune the local GitHub Copilot CLI store (~/.copilot)
 const CP_VSCODE = argv.includes('--copilot-vscode');   //   + old Copilot Chat sessions from VS Code workspaceStorage
-const CP_MAX_AGE = days('--copilot-older-than', 10);
+const CP_MAX_AGE = days('--copilot-older-than', MAX_AGE);
 const CP_DB = process.env.PRUNE_COPILOT_DB || path.join(os.homedir(), '.copilot', 'session-store.db');
 const CP_HOME = path.dirname(CP_DB);
 const CLAUDE_CODE = ALL || argv.includes('--claude-code');    // also prune the local Claude Code session transcripts
-const CC_MAX_AGE = days('--claude-code-older-than', 10);
+const CC_MAX_AGE = days('--claude-code-older-than', MAX_AGE);
 const ARTIFACTS = ALL || argv.includes('--artifacts');        // also prune the user's own published claude.ai artifacts
-const STORED = ALL || argv.includes('--stored-sessions');     // also request deletion of the server-side Claude Code session copies
+// also request deletion of the server-side Claude Code session copies. The request cannot be limited by
+// age, so an explicit --older-than must not reach it through --all
+const STORED = argv.includes('--stored-sessions') || (ALL && !AGE_ARG);
 const CHATGPT = ALL || argv.includes('--chatgpt');            // also prune chatgpt.com chats (archived and non-archived)
 const VS_WS = process.env.PRUNE_VSCODE_WS || path.join(os.homedir(), 'Library', 'Application Support', 'Code', 'User', 'workspaceStorage');
 
@@ -202,7 +215,7 @@ async function loginCheck(sid) {
 async function listChats(sid, org) {
   const seen = new Map();
   // source 1: sidebar listing (the classic endpoint)
-  const base = await evaluate(sid, `(async()=>{${hdr(org)}const r=await fetch('${B}/api/organizations/${org}/chat_conversations?view=sidebar&tree=false',{headers:H});if(r.status!==200)return JSON.stringify({error:'http '+r.status});const j=await r.json();const arr=Array.isArray(j)?j:(j.conversations||j.chat_conversations||[]);return JSON.stringify(arr.map(c=>({uuid:c.uuid,name:c.name||'',project:c.project_uuid||null,archived:!!c.is_archived,starred:!!c.is_starred,src:'sidebar'})));})()`);
+  const base = await evaluate(sid, `(async()=>{${hdr(org)}const r=await fetch('${B}/api/organizations/${org}/chat_conversations?view=sidebar&tree=false',{headers:H});if(r.status!==200)return JSON.stringify({error:'http '+r.status});const j=await r.json();const arr=Array.isArray(j)?j:(j.conversations||j.chat_conversations||[]);return JSON.stringify(arr.map(c=>({uuid:c.uuid,name:c.name||'',project:c.project_uuid||null,archived:!!c.is_archived,starred:!!c.is_starred,updated:c.updated_at||null,src:'sidebar'})));})()`);
   const merge = arr => { for (const c of (arr || [])) if (c && c.uuid && !seen.has(c.uuid)) seen.set(c.uuid, c); };
   if (base.error) return { error: base.error };
   merge(base);
@@ -210,7 +223,7 @@ async function listChats(sid, org) {
   // these may not appear in the sidebar listing (learned from UI count mismatch).
   for (const variant of ['archived=true', 'starred=true&archived=false']) {
     for (let offset = 0; offset < 1000; offset += 100) {
-      const v = await evaluate(sid, `(async()=>{${hdr(org)}const r=await fetch('${B}/api/organizations/${org}/chat_conversations_v2?limit=100&offset=${offset}&consistency=strong&${variant}',{headers:H});if(r.status!==200)return JSON.stringify({error:'http '+r.status});const j=await r.json();const arr=j.conversations||j.chat_conversations||(Array.isArray(j)?j:[]);return JSON.stringify(arr.map(c=>({uuid:c.uuid,name:c.name||'',project:c.project_uuid||null,archived:!!c.is_archived,starred:!!c.is_starred,src:'v2:${variant}'})));})()`);
+      const v = await evaluate(sid, `(async()=>{${hdr(org)}const r=await fetch('${B}/api/organizations/${org}/chat_conversations_v2?limit=100&offset=${offset}&consistency=strong&${variant}',{headers:H});if(r.status!==200)return JSON.stringify({error:'http '+r.status});const j=await r.json();const arr=j.conversations||j.chat_conversations||(Array.isArray(j)?j:[]);return JSON.stringify(arr.map(c=>({uuid:c.uuid,name:c.name||'',project:c.project_uuid||null,archived:!!c.is_archived,starred:!!c.is_starred,updated:c.updated_at||null,src:'v2:${variant}'})));})()`);
       if (v.error) break; // endpoint variant unsupported — fine, sidebar may already cover it
       merge(v);
       if (!v.length) break;
@@ -221,7 +234,7 @@ async function listChats(sid, org) {
 const deleteChat = (sid, org, uuid) => evaluate(sid, `(async()=>{${hdr(org)}try{const r=await fetch('${B}/api/organizations/${org}/chat_conversations/${uuid}',{method:'DELETE',headers:H});return JSON.stringify({status:r.status});}catch(e){return JSON.stringify({error:String(e)});}})()`);
 
 async function listArchivedSessions(sid, org) {
-  return evaluate(sid, `(async()=>{${hdr(org)}let cursor=null,items=[],guard=0;while(guard++<60){let u='${B}/v1/code/sessions?statuses=archived&limit=100';if(cursor)u+='&cursor='+encodeURIComponent(cursor);const r=await fetch(u,{headers:H});if(r.status!==200)return JSON.stringify({error:'http '+r.status});const j=await r.json();const arr=j.data||j.sessions||(Array.isArray(j)?j:[]);items=items.concat(arr.map(s=>({id:s.id||s.session_id,title:(s.title||'').slice(0,60),status:s.status,updated:s.updated_at||s.last_updated||s.created_at||null})));cursor=j.next_cursor||null;if(!cursor||!arr.length)break;}return JSON.stringify({total:items.length,items});})()`);
+  return evaluate(sid, `(async()=>{${hdr(org)}let cursor=null,items=[],guard=0;while(guard++<60){let u='${B}/v1/code/sessions?statuses=archived&limit=100';if(cursor)u+='&cursor='+encodeURIComponent(cursor);const r=await fetch(u,{headers:H});if(r.status!==200)return JSON.stringify({error:'http '+r.status});const j=await r.json();const arr=j.data||j.sessions||(Array.isArray(j)?j:[]);items=items.concat(arr.map(s=>({id:s.id||s.session_id,title:(s.title||'').slice(0,60),status:s.status,updated:s.updated_at||s.last_updated||null})));cursor=j.next_cursor||null;if(!cursor||!arr.length)break;}return JSON.stringify({total:items.length,items});})()`);
 }
 const deleteSession = (sid, org, id) => evaluate(sid, `(async()=>{${hdr(org)}try{const r=await fetch('${B}/v1/code/sessions/${id}',{method:'DELETE',headers:H});return JSON.stringify({status:r.status});}catch(e){return JSON.stringify({error:String(e)});}})()`);
 
@@ -643,9 +656,10 @@ async function main() {
     else {
       const keepP = chats.items.filter(c => c.project);
       const keepN = chats.items.filter(c => !c.project && KEEP.some(k => c.name === k));
-      const targets = chats.items.filter(c => !c.project && !KEEP.some(k => c.name === k));
+      const deletable = chats.items.filter(c => !c.project && !KEEP.some(k => c.name === k));
+      const targets = deletable.filter(c => oldEnough(c.updated, MAX_AGE));
       const flags = c => (c.starred ? ' pinned' : '') + (c.archived ? ' archived' : '');
-      log(`CHATS: total=${chats.total} keep(project)=${keepP.length} keep(--keep)=${keepN.length} target=${targets.length} (of which pinned=${targets.filter(c => c.starred).length} archived=${targets.filter(c => c.archived).length})`);
+      log(`CHATS: total=${chats.total} keep(project)=${keepP.length} keep(--keep)=${keepN.length} keep(recent <${MAX_AGE}d or undated)=${deletable.length - targets.length} target=${targets.length} (of which pinned=${targets.filter(c => c.starred).length} archived=${targets.filter(c => c.archived).length})`);
       for (const c of keepP) log('  KEEP(project): ' + c.name);
       if (YES) {
         let ok = 0, fail = 0;
@@ -670,15 +684,8 @@ async function main() {
     if (s.error) { log('SESSIONS: list failed: ' + s.error); exitCode = 3; }
     else {
       const archived = s.items.filter(x => x.status === 'archived');
-      let targets = archived;
-      if (SESS_MAX_AGE != null && Number.isFinite(SESS_MAX_AGE)) {
-        const cutoff = Date.now() - SESS_MAX_AGE * 86400e3;
-        targets = archived.filter(x => x.updated && Date.parse(x.updated) < cutoff);
-        const skipped = archived.length - targets.length;
-        log(`SESSIONS: archived=${archived.length} skip(${skipped} updated < ${SESS_MAX_AGE}d ago or unknown age) target=${targets.length}`);
-      } else {
-        log('SESSIONS: archived=' + archived.length);
-      }
+      const targets = archived.filter(x => oldEnough(x.updated, SESS_MAX_AGE));
+      log(`SESSIONS: archived=${archived.length} keep(recent <${SESS_MAX_AGE}d or undated)=${archived.length - targets.length} target=${targets.length}`);
       if (!YES) for (const x of targets) log('  TARGET: ' + x.updated + '  ' + x.title);
       if (YES) {
         let ok = 0, fail = 0;
@@ -731,7 +738,7 @@ async function main() {
         const blocking = a.sessions.map(stateOf).find(s => s !== 'archived' && s !== 'deleted');
         return blocking ? 'session ' + blocking : null;
       };
-      const keepReason = a => !a.mine || !a.deletable ? 'not deletable' : a.starred ? 'pinned' : a.audience !== 'owner' ? 'shared: ' + a.audience : KEEP.includes(a.title) ? '--keep' : sessionKeep(a);
+      const keepReason = a => !a.mine || !a.deletable ? 'not deletable' : a.starred ? 'pinned' : a.audience !== 'owner' ? 'shared: ' + a.audience : KEEP.includes(a.title) ? '--keep' : sessionKeep(a) || (oldEnough(a.updated, MAX_AGE) ? null : `recent <${MAX_AGE}d or undated`);
       const isTarget = a => !keepReason(a);
       const targets = arts.items.filter(isTarget);
       log(`ARTIFACTS: total=${arts.total} keep=${arts.total - targets.length} target=${targets.length}`);
@@ -772,6 +779,8 @@ async function main() {
     }
   }
 
+  if (ALL && !STORED) log('STORED-SESSIONS: skipped, the request cannot be limited to old sessions. Add --stored-sessions to send it anyway.');
+
   // 6) chatgpt.com chats: archived AND non-archived; project and pinned chats excluded
   if (CHATGPT) {
     const r = await browserLogin('chatgpt.com', G, G + '/', gptLoginCheck);
@@ -784,12 +793,13 @@ async function main() {
       if (chats.error) { log('CHATGPT: list failed: ' + chats.error); exitCode = 3; }
       else {
         for (const n of chats.notes) log('CHATGPT: listing variant failed (chats only it returns are missed): ' + n);
-        const isTarget = c => !c.project && !c.starred && !KEEP.some(k => c.title === k);
+        const isDeletable = c => !c.project && !c.starred && !KEEP.some(k => c.title === k);
+        const isTarget = c => isDeletable(c) && oldEnough(c.updated, MAX_AGE);
         const keepP = chats.items.filter(c => c.project);
         const keepS = chats.items.filter(c => !c.project && c.starred);
         const keepN = chats.items.filter(c => !c.project && !c.starred && KEEP.some(k => c.title === k));
         const targets = chats.items.filter(isTarget);
-        log(`CHATGPT: total=${chats.total} keep(project)=${keepP.length} keep(pinned)=${keepS.length} keep(--keep)=${keepN.length} target=${targets.length} (of which archived=${targets.filter(c => c.archived).length})`);
+        log(`CHATGPT: total=${chats.total} keep(project)=${keepP.length} keep(pinned)=${keepS.length} keep(--keep)=${keepN.length} keep(recent <${MAX_AGE}d or undated)=${chats.items.filter(isDeletable).length - targets.length} target=${targets.length} (of which archived=${targets.filter(c => c.archived).length})`);
         for (const c of keepP) log('  KEEP(project): ' + c.title);
         for (const c of keepS) log('  KEEP(pinned): ' + c.title);
         if (YES) {

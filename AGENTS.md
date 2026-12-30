@@ -64,7 +64,7 @@ chatgpt.com chats.
    scope when `--copilot-vscode` is explicitly passed.
 
 10. **ChatGPT (`--chatgpt`):** opt-in only, never part of a default run. Delete targets are
-   ALL non-pinned chats outside a project -- archived AND non-archived (the user asked
+   ALL non-pinned chats outside a project past the age limit -- archived AND non-archived (the user asked
    for this explicitly; do not add an archive gate). Pinned chats (`is_starred`) are KEPT --
    the opposite of claude.ai rule 2, also by explicit user request. Chats with a project marker
    (`gizmo_id` / `conversation_template_id` starting with `g-p-`) MUST stay excluded. The
@@ -95,6 +95,12 @@ chatgpt.com chats.
 15. **Age flags** go through `days()`, which exits 1 on anything but a number. Never parse one with a
    bare `Number()`: `NaN` makes every session count as old.
 
+16. **One default age limit.** `--older-than` (default 10 days) applies to every target, cloud and local
+   alike (explicit user request), except explicit `--ids`; cloud targets check it with `oldEnough()`. Items without a readable
+   date are KEPT; a creation date is no substitute. The stored-sessions request cannot be filtered, so
+   `--all` with an explicit non-zero `--older-than` MUST NOT send it unless `--stored-sessions` is
+   passed too. Plain `--all` does send it.
+
 ## API notes (learned empirically, keep current)
 
 - Org discovery: `GET /api/organizations` → `[0].uuid`.
@@ -104,7 +110,8 @@ chatgpt.com chats.
   2. `GET /api/organizations/{org}/chat_conversations_v2?limit=100&offset=N&consistency=strong&archived=true`
   3. `GET /api/organizations/{org}/chat_conversations_v2?limit=100&offset=N&consistency=strong&starred=true&archived=false`
   v2 variants may 404 on some account states — ignore variant errors, keep the merge lenient.
-  Fields: `uuid`, `name`, `project_uuid` (NOT `project_id`), `is_starred` (pinned), `is_archived`.
+  Fields: `uuid`, `name`, `project_uuid` (NOT `project_id`), `is_starred` (pinned), `is_archived`,
+  `updated_at` (ISO-8601).
 - Chat delete: `DELETE /api/organizations/{org}/chat_conversations/{uuid}`.
 - Code sessions: `GET /v1/code/sessions?statuses=archived&limit=100`, cursor-paginated
   via `next_cursor`; body shape `{data, next_cursor}`. Delete: `DELETE /v1/code/sessions/{id}`

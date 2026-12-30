@@ -24,18 +24,24 @@ for `node:sqlite`).
 
 Every target below in one run: claude.ai chats, archived code sessions and artifacts, **all**
 server-side copies of your Claude Code sessions, ChatGPT chats, and the local OpenCode, Copilot
-CLI, VS Code Copilot Chat and Claude Code stores. The keep rules below still apply. Needs the one-time
+CLI, VS Code Copilot Chat and Claude Code stores. Anything updated in the last 10 days is kept,
+cloud and local alike; add `--older-than=N` to change that. The one exception is the server-side
+copies: they can only be deleted all at once, recent ones included, so `--all` skips them when you
+pass `--older-than=N`. The keep rules below still apply. Needs the one-time
 [setup](#setup-one-time-login--the-only-interactive-step), including the ChatGPT login.
 
 ## What it cleans
 
+Every target except `--stored-sessions` and `--ids` only deletes items last updated at least 10 days
+ago (`--older-than=N`). Items without a readable date are kept.
+
 | Target | Rule |
 |---|---|
 | Web chats | every chat **not attached to a project** is deleted — regardless of whether it is normal, **archived, or pinned/starred** (project chats are never in scope; add `--keep="name"` for exceptions). Pinned chats live in a separate UI/API grouping, so they are enumerated from three sources (sidebar, archived, starred) and merged |
-| Claude Code sessions (`/code`) | every **archived** session is deleted; active sessions are never touched. `--sessions-older-than=N` additionally protects archived sessions last updated less than N days ago |
+| Claude Code sessions (`/code`) | every **archived** session is deleted; active sessions are never touched. `--sessions-older-than=N` sets a different age limit for them |
 | Routines/triggers | session-bound one-shots cascade-delete with their sessions automatically; optionally pass `--ids=<ids.json>` to verify/delete a known id list directly |
 | Published artifacts (`--artifacts`) | your own claude.ai artifacts are **permanently** deleted once every Claude Code session recorded on them is **archived or deleted**. Artifacts of active sessions, artifacts with **no recorded session**, **pinned** artifacts and artifacts **shared** with anyone (people, organization, public link) are kept; `--keep="title"` applies here too |
-| Stored Claude Code sessions (`--stored-sessions`) | requests "Delete sessions stored by Anthropic" (Settings > Privacy): **all** server-side copies of your Claude Code sessions, not only archived ones. Cannot be undone. Sessions on your computer and cloud sessions (`/code`) are not affected |
+| Stored Claude Code sessions (`--stored-sessions`) | requests "Delete sessions stored by Anthropic" (Settings > Privacy): **all** server-side copies of your Claude Code sessions, not only archived ones, **whatever their age**. Cannot be undone. Sessions on your computer and cloud sessions (`/code`) are not affected |
 | ChatGPT chats (`--chatgpt`) | every chat **outside a project** is deleted -- **non-archived and archived alike** (unlike Claude Code sessions there is no archive gate). **Pinned chats** and chats inside a ChatGPT project are kept; custom-GPT chats are deleted; `--keep="title"` applies here too. Needs its own one-time login to chatgpt.com in the same dedicated profile |
 | OpenCode local store (`--opencode`) | sessions in `~/.local/share/opencode/opencode.db` (legacy + `session_v2` tables) whose `time_updated` is ≥ `--opencode-older-than=N` days ago (default 10) are deleted with all their messages/parts/todos/blobs and `storage/session_diff` files; descendant sessions cascade; **the session running the prune (and its whole lineage) is never touched**, and sessions updated < N days ago (which covers live ones) are protected. `--opencode-vacuum` reclaims DB file space afterwards |
 | Copilot CLI local store (`--copilot`) | sessions in `~/.copilot/session-store.db` older than `--copilot-older-than=N` days (default 10), with their turns/checkpoints/files/refs/trajectory/search-index rows, plus `session-state/<id>/` dirs, plus orphaned (no-DB-row) `session-state/` dirs older than N days, plus their metadata-cache entries. Hidden dot-dirs (`.session-operation-locks`) are never touched. `--copilot-vscode` additionally deletes Copilot Chat `chatSessions/*.json` files older than N days in VS Code `workspaceStorage` |
@@ -43,8 +49,8 @@ CLI, VS Code Copilot Chat and Claude Code stores. The keep rules below still app
 
 Important distinctions:
 - **Pinning a claude.ai chat does NOT protect it** from pruning — use `--keep="exact title"`. On ChatGPT, pinned chats ARE kept.
-- Chats are pruned by **project attachment**; code sessions are pruned by **archive state**.
-- `--chatgpt` is opt-in and deletes **all** non-project, non-pinned ChatGPT chats, active ones included.
+- Chats are pruned by **project attachment** and age; code sessions by **archive state** and age.
+- `--chatgpt` is opt-in and deletes **all** non-project, non-pinned ChatGPT chats past the age limit, non-archived ones included.
 
 ## Setup (one-time login — the ONLY interactive step)
 
@@ -79,11 +85,12 @@ profile dir).
 ./claude-prune --yes --no-chats      # sessions only
 ./claude-prune --yes --no-sessions   # chats only
 ./claude-prune --yes --ids=routines_export.json   # trigger ids: ["id",...] or [{id,name},...]
-./claude-prune --headful --yes --sessions-older-than=10   # only archived code sessions last updated >= 10 days ago, run in a visible window
+./claude-prune --headful --yes --sessions-older-than=30   # archived code sessions: 30 days instead of 10, run in a visible window
 ./claude-prune --opencode --no-chats --no-sessions        # dry-run the LOCAL OpenCode store only (no browser at all)
 ./claude-prune --opencode --no-chats --no-sessions --yes --opencode-older-than=10 --opencode-vacuum
 ./claude-prune --copilot --copilot-vscode --no-chats --no-sessions   # dry-run the LOCAL Copilot CLI + VS Code chat stores
 ./claude-prune --claude-code --no-chats --no-sessions     # dry-run the LOCAL Claude Code transcripts only
+./claude-prune --all --older-than=30                      # keep the last 30 days everywhere instead of 10 (skips the stored sessions request)
 ./claude-prune --artifacts --no-chats --no-sessions       # dry-run: list the published artifacts that would be deleted
 ./claude-prune --stored-sessions --no-chats --no-sessions --yes   # only request deletion of the server-side Claude Code session copies
 ./claude-prune --chatgpt                                  # dry-run claude.ai AND chatgpt.com
@@ -95,6 +102,11 @@ profile dir).
 `--all` is shorthand for `--artifacts --stored-sessions --opencode --copilot --claude-code --chatgpt` on top of the default claude.ai
 prune. It does not imply `--yes`, `--copilot-vscode` or `--opencode-vacuum` -- pass those
 explicitly.
+
+`--older-than=N` sets the age limit in days for every target, cloud and local (default 10; `0` turns
+it off). `--sessions-older-than`, `--opencode-older-than`, `--copilot-older-than` and
+`--claude-code-older-than` override it for one target. The stored sessions request cannot be limited
+by age: `--all --older-than=N` skips it (except with `0`) unless you add `--stored-sessions` yourself.
 
 `--headful` runs the whole flow with a visible Chrome window. The tool already falls back
 to this automatically when a headless login check hits a Cloudflare bot-block, so use the
