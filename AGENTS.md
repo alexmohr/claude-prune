@@ -72,7 +72,7 @@ chatgpt.com chats.
    return it to Node or log it. Same login rules as rule 7; a missing login on one site
    must not abort the other site's prune.
 
-11. **`--all`** only switches on the opt-in targets (`--artifacts --opencode --copilot --chatgpt`). It MUST
+11. **`--all`** only switches on the opt-in targets (`--artifacts --stored-sessions --opencode --copilot --chatgpt`). It MUST
    NOT imply `--yes`, `--copilot-vscode` or `--opencode-vacuum`.
 
 12. **Artifacts (`--artifacts`):** opt-in only, never part of a default run -- the delete is permanent
@@ -81,6 +81,10 @@ chatgpt.com chats.
    public ones, and any unknown `audience` value, are KEPT. In addition every session recorded on the
    artifact MUST be archived or deleted (explicit user request). Artifacts with no recorded session,
    a live session or a failed session lookup are KEPT.
+
+13. **Stored sessions (`--stored-sessions`):** opt-in only, never part of a default run. One account-wide,
+   irreversible request that covers ALL server-side copies of Claude Code sessions; it cannot be
+   filtered. Never send it without `--yes`, not even to test the endpoint.
 
 ## API notes (learned empirically, keep current)
 
@@ -118,6 +122,9 @@ chatgpt.com chats.
   `GET /v1/code/sessions/{id}` answers 200 for existing sessions (archived ones too, so take the
   archived state from the listing) and 404 with `error.type: "not_found_error"` and
   `error.resource_type: "session"` for deleted ones.
+- Stored sessions deletion (read from the web client's JS on 2026-12-30, NOT yet exercised):
+  `POST /api/account/claude_code/stored_sessions_deletion` body `{"account_uuid": ...}` with
+  `x-organization-uuid`; success is 2xx with a string `request_id`. The uuid is `GET /api/account` -> `uuid`.
 - 429/5xx: retry once after ≥ 2s; keep pacing ≥ 250ms between deletes.
 - Cloudflare may bot-block headless Chrome (403 "Just a moment..." HTML on
   `/api/organizations`). Two empirically confirmed triggers, both handled: (a) UA —

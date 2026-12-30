@@ -24,7 +24,9 @@
 //                              #   one-time --visible login)
 //   --artifacts                # also delete your own published claude.ai artifacts whose Claude Code session is
 //                              #   archived or deleted (pinned, shared and session-less ones are kept)
-//   --all                      # shorthand for --artifacts --opencode --copilot --chatgpt (still a dry-run without --yes)
+//   --stored-sessions          # also request deletion of ALL server-side copies of your Claude Code sessions
+//   --all                      # shorthand for --artifacts --stored-sessions --opencode --copilot --chatgpt
+//                              #   (still a dry-run without --yes)
 //
 // No npm deps. Node >= 22. Google Chrome at /Applications (override with PRUNE_CHROME).
 // Exit codes: 0 ok, 2 not logged in (run --visible), 3 chrome/cdp problem.
@@ -62,6 +64,7 @@ const CP_MAX_AGE = argv.some(a => a.startsWith('--copilot-older-than=')) ? Numbe
 const CP_DB = process.env.PRUNE_COPILOT_DB || path.join(os.homedir(), '.copilot', 'session-store.db');
 const CP_HOME = path.dirname(CP_DB);
 const ARTIFACTS = ALL || argv.includes('--artifacts');        // also prune the user's own published claude.ai artifacts
+const STORED = ALL || argv.includes('--stored-sessions');     // also request deletion of the server-side Claude Code session copies
 const CHATGPT = ALL || argv.includes('--chatgpt');            // also prune chatgpt.com chats (archived and non-archived)
 const VS_WS = process.env.PRUNE_VSCODE_WS || path.join(os.homedir(), 'Library', 'Application Support', 'Code', 'User', 'workspaceStorage');
 
@@ -239,6 +242,9 @@ async function sessionStates(sid, org, ids) {
   return { states };
 }
 const deleteArtifact = (sid, org, id) => evaluate(sid, `(async()=>{try{${FH}const r=await fetch('${B}/api/frame/${encodeURIComponent(id)}?org=${org}',{method:'DELETE',headers:H,signal:AbortSignal.timeout(30000)});const j=await r.json().catch(()=>null);return JSON.stringify({status:r.status,reason:(j&&j.reason)||undefined});}catch(e){return JSON.stringify({error:String(e)});}})()`);
+
+const accountUuid = sid => evaluate(sid, `(async()=>{try{const r=await fetch('${B}/api/account',{headers:{accept:'application/json'},signal:AbortSignal.timeout(30000)});const j=await r.json().catch(()=>null);return JSON.stringify(j&&typeof j.uuid==='string'?{uuid:j.uuid}:{error:'http '+r.status});}catch(e){return JSON.stringify({error:String(e)});}})()`);
+const requestStoredDeletion = (sid, org, account) => evaluate(sid, `(async()=>{try{const r=await fetch('${B}/api/account/claude_code/stored_sessions_deletion',{method:'POST',headers:{accept:'application/json','content-type':'application/json','x-organization-uuid':'${org}'},body:JSON.stringify({account_uuid:'${account}'}),signal:AbortSignal.timeout(30000)});const j=await r.json().catch(()=>null);return JSON.stringify({status:r.status,requestId:(j&&j.request_id)||null});}catch(e){return JSON.stringify({error:String(e)});}})()`);
 
 // chatgpt.com backend calls (issued from the page so cookies apply). The bearer token from
 // /api/auth/session is parked on the page's global and only ever used there -- it never
@@ -530,7 +536,7 @@ async function browserLogin(site, origin, startUrl, check) {
 
 // ---------- main ----------
 async function main() {
-  log('# claude-prune ' + new Date().toISOString() + ' mode=' + (YES ? 'APPLY' : 'DRY-RUN') + (VISIBLE ? ' visible' : '') + (OPENCODE ? ' +opencode' : '') + (COPILOT ? ' +copilot' : '') + (ARTIFACTS ? ' +artifacts' : '') + (CHATGPT ? ' +chatgpt' : ''));
+  log('# claude-prune ' + new Date().toISOString() + ' mode=' + (YES ? 'APPLY' : 'DRY-RUN') + (VISIBLE ? ' visible' : '') + (OPENCODE ? ' +opencode' : '') + (COPILOT ? ' +copilot' : '') + (ARTIFACTS ? ' +artifacts' : '') + (STORED ? ' +stored-sessions' : '') + (CHATGPT ? ' +chatgpt' : ''));
   let exitCode = 0;
 
   // 0) local OpenCode store (no browser involved)
@@ -540,7 +546,7 @@ async function main() {
   if (COPILOT) exitCode = Math.max(exitCode, await copilotPrune());
 
   let sid = null, org = null, claudeOk = false;
-  if (!SKIP_CHATS || !SKIP_SESSIONS || IDS_FILE || ARTIFACTS) {
+  if (!SKIP_CHATS || !SKIP_SESSIONS || IDS_FILE || ARTIFACTS || STORED) {
     const r = await browserLogin('claude.ai', B, B + '/new', loginCheck);
     sid = r.sid;
     if (!r.login.ok) {
@@ -678,7 +684,19 @@ async function main() {
     }
   }
 
-  // 5) chatgpt.com chats: archived AND non-archived; project and pinned chats excluded
+  // 5) server-side copies of Claude Code sessions: one account-wide request, nothing to enumerate
+  if (claudeOk && STORED) {
+    const account = await accountUuid(sid);
+    if (account.error) { log('STORED-SESSIONS: account lookup failed: ' + account.error); exitCode = 3; }
+    else if (!YES) log('STORED-SESSIONS: (dry-run) deletion of ALL server-side copies of your Claude Code sessions would be requested. Local and cloud sessions are not affected.');
+    else {
+      const r = await requestStoredDeletion(sid, org, account.uuid);
+      if (r.status >= 200 && r.status < 300 && r.requestId) log('STORED-SESSIONS: deletion REQUESTED request_id=' + r.requestId);
+      else { log('STORED-SESSIONS: FAILED ' + JSON.stringify(r)); exitCode = 3; }
+    }
+  }
+
+  // 6) chatgpt.com chats: archived AND non-archived; project and pinned chats excluded
   if (CHATGPT) {
     const r = await browserLogin('chatgpt.com', G, G + '/', gptLoginCheck);
     if (!r.login.ok) {

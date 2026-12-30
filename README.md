@@ -15,6 +15,18 @@ for `node:sqlite`).
 > are final in the app (server-side purge takes up to 30 days). The `AGENTS.md` documents
 > the discovered API shape to make repairs straightforward.
 
+## Prune all the things
+
+```sh
+./claude-prune --all --copilot-vscode --opencode-vacuum         # dry-run first: see what would go
+./claude-prune --all --copilot-vscode --opencode-vacuum --yes   # delete it all, no undo
+```
+
+Every target below in one run: claude.ai chats, archived code sessions and artifacts, **all**
+server-side copies of your Claude Code sessions, ChatGPT chats, and the local OpenCode, Copilot
+CLI and VS Code Copilot Chat stores. The keep rules below still apply. Needs the one-time
+[setup](#setup-one-time-login--the-only-interactive-step), including the ChatGPT login.
+
 ## What it cleans
 
 | Target | Rule |
@@ -23,6 +35,7 @@ for `node:sqlite`).
 | Claude Code sessions (`/code`) | every **archived** session is deleted; active sessions are never touched. `--sessions-older-than=N` additionally protects archived sessions last updated less than N days ago |
 | Routines/triggers | session-bound one-shots cascade-delete with their sessions automatically; optionally pass `--ids=<ids.json>` to verify/delete a known id list directly |
 | Published artifacts (`--artifacts`) | your own claude.ai artifacts are **permanently** deleted once every Claude Code session recorded on them is **archived or deleted**. Artifacts of active sessions, artifacts with **no recorded session**, **pinned** artifacts and artifacts **shared** with anyone (people, organization, public link) are kept; `--keep="title"` applies here too |
+| Stored Claude Code sessions (`--stored-sessions`) | requests "Delete sessions stored by Anthropic" (Settings > Privacy): **all** server-side copies of your Claude Code sessions, not only archived ones. Cannot be undone. Sessions on your computer and cloud sessions (`/code`) are not affected |
 | ChatGPT chats (`--chatgpt`) | every chat **outside a project** is deleted -- **non-archived and archived alike** (unlike Claude Code sessions there is no archive gate). **Pinned chats** and chats inside a ChatGPT project are kept; custom-GPT chats are deleted; `--keep="title"` applies here too. Needs its own one-time login to chatgpt.com in the same dedicated profile |
 | OpenCode local store (`--opencode`) | sessions in `~/.local/share/opencode/opencode.db` (legacy + `session_v2` tables) whose `time_updated` is ≥ `--opencode-older-than=N` days ago (default 10) are deleted with all their messages/parts/todos/blobs and `storage/session_diff` files; descendant sessions cascade; **the session running the prune (and its whole lineage) is never touched**, and sessions updated < N days ago (which covers live ones) are protected. `--opencode-vacuum` reclaims DB file space afterwards |
 | Copilot CLI local store (`--copilot`) | sessions in `~/.copilot/session-store.db` older than `--copilot-older-than=N` days (default 10), with their turns/checkpoints/files/refs/trajectory/search-index rows, plus `session-state/<id>/` dirs, plus orphaned (no-DB-row) `session-state/` dirs older than N days, plus their metadata-cache entries. Hidden dot-dirs (`.session-operation-locks`) are never touched. `--copilot-vscode` additionally deletes Copilot Chat `chatSessions/*.json` files older than N days in VS Code `workspaceStorage` |
@@ -70,13 +83,14 @@ profile dir).
 ./claude-prune --opencode --no-chats --no-sessions --yes --opencode-older-than=10 --opencode-vacuum
 ./claude-prune --copilot --copilot-vscode --no-chats --no-sessions   # dry-run the LOCAL Copilot CLI + VS Code chat stores
 ./claude-prune --artifacts --no-chats --no-sessions       # dry-run: list the published artifacts that would be deleted
+./claude-prune --stored-sessions --no-chats --no-sessions --yes   # only request deletion of the server-side Claude Code session copies
 ./claude-prune --chatgpt                                  # dry-run claude.ai AND chatgpt.com
 ./claude-prune --chatgpt --no-chats --no-sessions --yes   # delete ChatGPT chats only (archived and non-archived)
-./claude-prune --all                                      # dry-run EVERYTHING: claude.ai + artifacts + chatgpt.com + OpenCode + Copilot CLI
+./claude-prune --all                                      # dry-run EVERYTHING: claude.ai + artifacts + stored sessions + chatgpt.com + OpenCode + Copilot CLI
 ./claude-prune --all --yes                                # delete everything in one run
 ```
 
-`--all` is shorthand for `--artifacts --opencode --copilot --chatgpt` on top of the default claude.ai
+`--all` is shorthand for `--artifacts --stored-sessions --opencode --copilot --chatgpt` on top of the default claude.ai
 prune. It does not imply `--yes`, `--copilot-vscode` or `--opencode-vacuum` -- pass those
 explicitly.
 
