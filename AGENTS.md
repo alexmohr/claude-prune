@@ -78,7 +78,9 @@ chatgpt.com chats.
 12. **Artifacts (`--artifacts`):** opt-in only, never part of a default run -- the delete is permanent
    and immediate when the account's artifact trash is off. Targets are ONLY artifacts with
    `rel === 'mine'`, `deletable === true`, not `starred`, and `audience === 'owner'`. Shared or
-   public ones, and any unknown `audience` value, are KEPT.
+   public ones, and any unknown `audience` value, are KEPT. In addition every session recorded on the
+   artifact MUST be archived or deleted (explicit user request). Artifacts with no recorded session,
+   a live session or a failed session lookup are KEPT.
 
 ## API notes (learned empirically, keep current)
 
@@ -110,6 +112,12 @@ chatgpt.com chats.
   Delete: `DELETE /api/frame/{id}?org={org}`; 409 with `reason: "in_trash"` means already trashed.
   Trash: `GET /api/frame/trash?org={org}` -> `{enabled, days, items}` (`enabled: false` here);
   the client trashes via `POST /api/frame/trash/artifacts/{id}`.
+- Artifact -> session link (observed 2026-12-30): `last_edit` is `{<kind>: ["cse_..."]}` (kinds seen:
+  `chat`, `cowork`), `created_in` is `{kind, id}` and rare. `source` says `chat` even for Claude Code
+  sessions, so do not use it. 10 of 76 artifacts had neither field.
+  `GET /v1/code/sessions/{id}` answers 200 for existing sessions (archived ones too, so take the
+  archived state from the listing) and 404 with `error.type: "not_found_error"` and
+  `error.resource_type: "session"` for deleted ones.
 - 429/5xx: retry once after ≥ 2s; keep pacing ≥ 250ms between deletes.
 - Cloudflare may bot-block headless Chrome (403 "Just a moment..." HTML on
   `/api/organizations`). Two empirically confirmed triggers, both handled: (a) UA —

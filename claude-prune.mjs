@@ -22,7 +22,8 @@
 //   --chatgpt                  # also prune a chatgpt.com account: every chat outside a project, archived AND
 //                              #   non-archived; pinned chats are kept (same dedicated Chrome profile, its own
 //                              #   one-time --visible login)
-//   --artifacts                # also delete your own published claude.ai artifacts (pinned and shared ones are kept)
+//   --artifacts                # also delete your own published claude.ai artifacts whose Claude Code session is
+//                              #   archived or deleted (pinned, shared and session-less ones are kept)
 //   --all                      # shorthand for --artifacts --opencode --copilot --chatgpt (still a dry-run without --yes)
 //
 // No npm deps. Node >= 22. Google Chrome at /Applications (override with PRUNE_CHROME).
@@ -216,13 +217,26 @@ async function listArtifacts(sid, org) {
   const seen = new Map();
   let token = '';
   for (let page = 0; page < 200; page++) {
-    const v = await evaluate(sid, `(async()=>{try{${FH}const r=await fetch('${B}/api/frame/artifacts?rel=mine&limit=100&org=${org}${token ? '&page_token=' + encodeURIComponent(token) : ''}',{headers:H,signal:AbortSignal.timeout(30000)});if(r.status!==200)return JSON.stringify({error:'http '+r.status});const j=await r.json();if(!Array.isArray(j.artifacts))return JSON.stringify({error:'unexpected response shape'});return JSON.stringify({next:j.next_page_token||'',items:j.artifacts.map(a=>({id:a.id,title:a.title||'',mine:a.rel==='mine',deletable:a.deletable===true,starred:!!a.starred,audience:a.audience||'unknown',updated:a.updated_at||null}))});}catch(e){return JSON.stringify({error:String(e)});}})()`);
+    const v = await evaluate(sid, `(async()=>{try{${FH}const r=await fetch('${B}/api/frame/artifacts?rel=mine&limit=100&org=${org}${token ? '&page_token=' + encodeURIComponent(token) : ''}',{headers:H,signal:AbortSignal.timeout(30000)});if(r.status!==200)return JSON.stringify({error:'http '+r.status});const j=await r.json();if(!Array.isArray(j.artifacts))return JSON.stringify({error:'unexpected response shape'});return JSON.stringify({next:j.next_page_token||'',items:j.artifacts.map(a=>({id:a.id,title:a.title||'',mine:a.rel==='mine',deletable:a.deletable===true,starred:!!a.starred,audience:a.audience||'unknown',sessions:[...new Set([...Object.values(a.last_edit||{}).flat(),a.created_in&&a.created_in.id].filter(Boolean))],updated:a.updated_at||null}))});}catch(e){return JSON.stringify({error:String(e)});}})()`);
     if (v.error) return { error: v.error };
     for (const a of v.items) if (a.id) seen.set(a.id, a);
     if (!v.next) return { total: seen.size, items: [...seen.values()] };
     token = v.next;
   }
   return { error: 'listing did not end after 200 pages' };
+}
+// Resolves session ids to 'archived', 'deleted' or 'live'; a failed lookup becomes 'unknown (...)'.
+async function sessionStates(sid, org, ids) {
+  const archived = await listArchivedSessions(sid, org);
+  if (archived.error) return { error: archived.error };
+  const states = new Map(archived.items.filter(s => s.status === 'archived').map(s => [s.id, 'archived']));
+  const rest = [...new Set(ids)].filter(id => !states.has(id));
+  for (let i = 0; i < rest.length; i += 20) {
+    // only the API's own not_found envelope for a session proves a deletion: a bare 404 means the route moved
+    const found = await evaluate(sid, `(async()=>{${hdr(org)}const q=${JSON.stringify(rest.slice(i, i + 20))},out=[];await Promise.all([0,1,2,3].map(async()=>{while(q.length){const id=q.shift();try{const r=await fetch('${B}/v1/code/sessions/'+encodeURIComponent(id),{headers:H,signal:AbortSignal.timeout(10000)});const e=((await r.json().catch(()=>null))||{}).error||{};out.push([id,r.status===200?'live':r.status===404&&id.startsWith('cse_')&&e.type==='not_found_error'&&e.resource_type==='session'?'deleted':'unknown (http '+r.status+')']);}catch(e){out.push([id,'unknown ('+e+')']);}}}));return JSON.stringify(out);})()`);
+    for (const [id, state] of found) states.set(id, state);
+  }
+  return { states };
 }
 const deleteArtifact = (sid, org, id) => evaluate(sid, `(async()=>{try{${FH}const r=await fetch('${B}/api/frame/${encodeURIComponent(id)}?org=${org}',{method:'DELETE',headers:H,signal:AbortSignal.timeout(30000)});const j=await r.json().catch(()=>null);return JSON.stringify({status:r.status,reason:(j&&j.reason)||undefined});}catch(e){return JSON.stringify({error:String(e)});}})()`);
 
@@ -621,18 +635,27 @@ async function main() {
     }
   }
 
-  // 4) the user's own published artifacts; pinned and shared ones excluded
+  // 4) the user's own published artifacts of archived or deleted sessions; pinned and shared ones excluded
   if (claudeOk && ARTIFACTS) {
     const arts = await listArtifacts(sid, org);
-    if (arts.error) { log('ARTIFACTS: list failed: ' + arts.error); exitCode = 3; }
+    const lookup = arts.error ? arts : await sessionStates(sid, org, arts.items.flatMap(a => a.sessions));
+    if (lookup.error) { log('ARTIFACTS: list failed: ' + lookup.error); exitCode = 3; }
     else {
       // deletion is immediate and breaks the link for everyone, so anything not provably
       // private to the owner (including an audience value we do not know) is kept
-      const keepReason = a => !a.mine || !a.deletable ? 'not deletable' : a.starred ? 'pinned' : a.audience !== 'owner' ? 'shared: ' + a.audience : KEEP.includes(a.title) ? '--keep' : null;
+      const stateOf = id => lookup.states.get(id) || 'unknown';
+      const sessionKeep = a => {
+        if (!a.sessions.length) return 'no session recorded';
+        const blocking = a.sessions.map(stateOf).find(s => s !== 'archived' && s !== 'deleted');
+        return blocking ? 'session ' + blocking : null;
+      };
+      const keepReason = a => !a.mine || !a.deletable ? 'not deletable' : a.starred ? 'pinned' : a.audience !== 'owner' ? 'shared: ' + a.audience : KEEP.includes(a.title) ? '--keep' : sessionKeep(a);
       const isTarget = a => !keepReason(a);
       const targets = arts.items.filter(isTarget);
       log(`ARTIFACTS: total=${arts.total} keep=${arts.total - targets.length} target=${targets.length}`);
       for (const a of arts.items) if (!isTarget(a)) log(`  KEEP(${keepReason(a)}): ` + a.title);
+      const failed = [...lookup.states.values()].filter(s => s.startsWith('unknown')).length;
+      if (failed) { log(`  ARTIFACTS: ${failed} session lookups failed -- their artifacts are kept`); exitCode = 3; }
       if (YES) {
         let ok = 0, gone = 0, fail = 0;
         for (const a of targets) {
@@ -649,7 +672,7 @@ async function main() {
         log(`  ARTIFACTS DELETED=${ok} ALREADY_GONE=${gone} FAILED=${fail} remainingTargets=${left}`);
         if (fail || left !== 0) exitCode = 3;
       } else {
-        for (const a of targets) log('  TARGET: ' + (a.updated || '').slice(0, 10) + '  ' + (a.title || '(untitled)'));
+        for (const a of targets) log('  TARGET: ' + (a.updated || '').slice(0, 10) + '  ' + (a.title || '(untitled)') + '  [session ' + [...new Set(a.sessions.map(stateOf))].join(', ') + ']');
         log(`  (dry-run) ${targets.length} artifacts would be permanently deleted.`);
       }
     }

@@ -22,7 +22,7 @@ for `node:sqlite`).
 | Web chats | every chat **not attached to a project** is deleted — regardless of whether it is normal, **archived, or pinned/starred** (project chats are never in scope; add `--keep="name"` for exceptions). Pinned chats live in a separate UI/API grouping, so they are enumerated from three sources (sidebar, archived, starred) and merged |
 | Claude Code sessions (`/code`) | every **archived** session is deleted; active sessions are never touched. `--sessions-older-than=N` additionally protects archived sessions last updated less than N days ago |
 | Routines/triggers | session-bound one-shots cascade-delete with their sessions automatically; optionally pass `--ids=<ids.json>` to verify/delete a known id list directly |
-| Published artifacts (`--artifacts`) | your own claude.ai artifacts are **permanently** deleted, whichever chat or session made them. **Pinned** artifacts and artifacts **shared** with anyone (people, organization, public link) are kept; `--keep="title"` applies here too |
+| Published artifacts (`--artifacts`) | your own claude.ai artifacts are **permanently** deleted once every Claude Code session recorded on them is **archived or deleted**. Artifacts of active sessions, artifacts with **no recorded session**, **pinned** artifacts and artifacts **shared** with anyone (people, organization, public link) are kept; `--keep="title"` applies here too |
 | ChatGPT chats (`--chatgpt`) | every chat **outside a project** is deleted -- **non-archived and archived alike** (unlike Claude Code sessions there is no archive gate). **Pinned chats** and chats inside a ChatGPT project are kept; custom-GPT chats are deleted; `--keep="title"` applies here too. Needs its own one-time login to chatgpt.com in the same dedicated profile |
 | OpenCode local store (`--opencode`) | sessions in `~/.local/share/opencode/opencode.db` (legacy + `session_v2` tables) whose `time_updated` is ≥ `--opencode-older-than=N` days ago (default 10) are deleted with all their messages/parts/todos/blobs and `storage/session_diff` files; descendant sessions cascade; **the session running the prune (and its whole lineage) is never touched**, and sessions updated < N days ago (which covers live ones) are protected. `--opencode-vacuum` reclaims DB file space afterwards |
 | Copilot CLI local store (`--copilot`) | sessions in `~/.copilot/session-store.db` older than `--copilot-older-than=N` days (default 10), with their turns/checkpoints/files/refs/trajectory/search-index rows, plus `session-state/<id>/` dirs, plus orphaned (no-DB-row) `session-state/` dirs older than N days, plus their metadata-cache entries. Hidden dot-dirs (`.session-operation-locks`) are never touched. `--copilot-vscode` additionally deletes Copilot Chat `chatSessions/*.json` files older than N days in VS Code `workspaceStorage` |
@@ -127,7 +127,8 @@ For ChatGPT the line is prefixed `CHATGPT:` and asks for `--chatgpt --visible`.
 
 - Chats attached to a project are structurally excluded from the delete targets.
 - Only sessions with `status=archived` are deleted.
-- `--artifacts` deletes only artifacts you own that are private to you and not pinned. There is
+- `--artifacts` deletes only artifacts you own that are private to you, not pinned, and whose
+  recorded sessions are all archived or deleted. There is
   no undo unless your account has the artifact trash enabled.
 - ChatGPT: chats whose `gizmo_id` marks a project (`g-p-...`) are excluded from the delete
   targets, as are pinned chats (`is_starred`). Check the first `--chatgpt` dry-run's
