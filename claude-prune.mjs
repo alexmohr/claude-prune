@@ -19,13 +19,15 @@
 //   --copilot                  # also prune the LOCAL GitHub Copilot CLI store (~/.copilot: session-store.db,
 //   --copilot-older-than=N     #   session-state/, metadata cache); sessions older than N days (default 10)
 //   --copilot-vscode           #   + delete stale Copilot Chat session files in VS Code workspaceStorage
+//   --claude-code              # also prune the LOCAL Claude Code transcripts (~/.claude, ~/.claude-*); sessions
+//   --claude-code-older-than=N #   older than N days (default 10); running sessions are always kept
 //   --chatgpt                  # also prune a chatgpt.com account: every chat outside a project, archived AND
 //                              #   non-archived; pinned chats are kept (same dedicated Chrome profile, its own
 //                              #   one-time --visible login)
 //   --artifacts                # also delete your own published claude.ai artifacts whose Claude Code session is
 //                              #   archived or deleted (pinned, shared and session-less ones are kept)
 //   --stored-sessions          # also request deletion of ALL server-side copies of your Claude Code sessions
-//   --all                      # shorthand for --artifacts --stored-sessions --opencode --copilot --chatgpt
+//   --all                      # shorthand for --artifacts --stored-sessions --opencode --copilot --claude-code --chatgpt
 //                              #   (still a dry-run without --yes)
 //
 // No npm deps. Node >= 22. Google Chrome at /Applications (override with PRUNE_CHROME).
@@ -72,6 +74,8 @@ const CP_VSCODE = argv.includes('--copilot-vscode');   //   + old Copilot Chat s
 const CP_MAX_AGE = days('--copilot-older-than', 10);
 const CP_DB = process.env.PRUNE_COPILOT_DB || path.join(os.homedir(), '.copilot', 'session-store.db');
 const CP_HOME = path.dirname(CP_DB);
+const CLAUDE_CODE = ALL || argv.includes('--claude-code');    // also prune the local Claude Code session transcripts
+const CC_MAX_AGE = days('--claude-code-older-than', 10);
 const ARTIFACTS = ALL || argv.includes('--artifacts');        // also prune the user's own published claude.ai artifacts
 const STORED = ALL || argv.includes('--stored-sessions');     // also request deletion of the server-side Claude Code session copies
 const CHATGPT = ALL || argv.includes('--chatgpt');            // also prune chatgpt.com chats (archived and non-archived)
@@ -513,6 +517,66 @@ async function copilotPrune() {
   } finally { if (db) { try { db.close(); } catch {} } }
 }
 
+// ---------- local Claude Code transcripts (plain files; no browser) ----------
+function claudeConfigDirs() {
+  const home = os.homedir();
+  const dirs = process.env.PRUNE_CLAUDE_DIRS
+    ? process.env.PRUNE_CLAUDE_DIRS.split(':').filter(Boolean)
+    : [process.env.CLAUDE_CONFIG_DIR, ...fs.readdirSync(home).filter(n => n === '.claude' || n.startsWith('.claude-')).map(n => path.join(home, n))].filter(Boolean);
+  return [...new Set(dirs.filter(d => fs.existsSync(path.join(d, 'projects'))).map(d => fs.realpathSync(d)))];
+}
+function claudeCodePrune() {
+  const cutoff = Date.now() - CC_MAX_AGE * 86400e3;
+  const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+  // everything else in a project folder (memory/, sessions-index.json, unknown files) is not ours to delete
+  const OWNED = new RegExp(`^(${UUID})(\\.jsonl|\\.desktop-released\\.json)?$`);
+  let code = 0;
+  try {
+    const roots = claudeConfigDirs();
+    if (!roots.length) { log('CLAUDE-CODE: no config folder with projects/ found -- skipping'); return 0; }
+    // a session can sit idle for longer than the cutoff and still be open, so age alone is not enough;
+    // an unreadable registry entry throws and stops this step before anything is deleted
+    const open = new Set([process.env.CLAUDE_CODE_SESSION_ID]);
+    for (const root of roots) {
+      const registry = path.join(root, 'sessions');
+      if (fs.existsSync(registry)) for (const f of fs.readdirSync(registry)) if (f.endsWith('.json')) open.add(JSON.parse(fs.readFileSync(path.join(registry, f), 'utf8')).sessionId);
+    }
+    for (const root of roots) {
+      const sessions = new Map();
+      for (const project of fs.readdirSync(path.join(root, 'projects'), { withFileTypes: true })) {
+        if (!project.isDirectory()) continue;
+        const dir = path.join(root, 'projects', project.name);
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          const [, id, suffix] = OWNED.exec(e.name) || [];
+          if (!id || !(suffix ? e.isFile() : e.isDirectory())) continue;
+          const p = path.join(dir, e.name);
+          const s = sessions.get(id) || { id, project: project.name, paths: [], updated: 0, transcript: false };
+          s.paths.push(p);
+          s.updated = Math.max(s.updated, suffix ? fs.statSync(p).mtimeMs : maxMtime(p));
+          s.transcript ||= suffix !== '.desktop-released.json';
+          sessions.set(id, s);
+        }
+      }
+      // a lone .desktop-released.json is Claude Desktop's own marker for a session that is already gone
+      const all = [...sessions.values()].filter(s => s.transcript);
+      const running = all.filter(s => open.has(s.id));
+      const targets = all.filter(s => !open.has(s.id) && s.updated < cutoff).sort((a, b) => a.updated - b.updated);
+      log(`CLAUDE-CODE: ${root.replace(os.homedir(), '~')} total=${all.length} keep(open)=${running.length} keep(recent <${CC_MAX_AGE}d)=${all.length - running.length - targets.length} target=${targets.length}`);
+      let ok = 0, fail = 0;
+      for (const s of targets) {
+        const label = s.id + '  ' + new Date(s.updated).toISOString().slice(0, 10) + '  ' + s.project;
+        if (!YES) { log('  TARGET: ' + label); continue; }
+        try {
+          for (const p of [...s.paths, path.join(root, 'file-history', s.id), path.join(root, 'session-env', s.id)]) fs.rmSync(p, { recursive: true, force: true });
+          ok++; log('  DELETED ' + label);
+        } catch (e) { fail++; code = 3; log('  FAILED ' + label + ' ' + e); }
+      }
+      log(YES ? `  CLAUDE-CODE DELETED=${ok} FAILED=${fail}` : `  (dry-run) ${targets.length} local Claude Code sessions older than ${CC_MAX_AGE} days would be deleted.`);
+    }
+  } catch (e) { log('CLAUDE-CODE: FAILED ' + (e && e.stack || e)); return 3; }
+  return code;
+}
+
 // Shared login flow for a site living in the dedicated profile. Returns the tab session
 // and the last check result; login.ok === false means that site's session is really gone.
 async function browserLogin(site, origin, startUrl, check) {
@@ -545,7 +609,7 @@ async function browserLogin(site, origin, startUrl, check) {
 
 // ---------- main ----------
 async function main() {
-  log('# claude-prune ' + new Date().toISOString() + ' mode=' + (YES ? 'APPLY' : 'DRY-RUN') + (VISIBLE ? ' visible' : '') + (OPENCODE ? ' +opencode' : '') + (COPILOT ? ' +copilot' : '') + (ARTIFACTS ? ' +artifacts' : '') + (STORED ? ' +stored-sessions' : '') + (CHATGPT ? ' +chatgpt' : ''));
+  log('# claude-prune ' + new Date().toISOString() + ' mode=' + (YES ? 'APPLY' : 'DRY-RUN') + (VISIBLE ? ' visible' : '') + (OPENCODE ? ' +opencode' : '') + (COPILOT ? ' +copilot' : '') + (CLAUDE_CODE ? ' +claude-code' : '') + (ARTIFACTS ? ' +artifacts' : '') + (STORED ? ' +stored-sessions' : '') + (CHATGPT ? ' +chatgpt' : ''));
   let exitCode = 0;
 
   // 0) local OpenCode store (no browser involved)
@@ -553,6 +617,9 @@ async function main() {
 
   // 0b) local GitHub Copilot CLI store (no browser involved)
   if (COPILOT) exitCode = Math.max(exitCode, await copilotPrune());
+
+  // 0c) local Claude Code transcripts (no browser involved)
+  if (CLAUDE_CODE) exitCode = Math.max(exitCode, claudeCodePrune());
 
   let sid = null, org = null, claudeOk = false;
   if (!SKIP_CHATS || !SKIP_SESSIONS || IDS_FILE || ARTIFACTS || STORED) {

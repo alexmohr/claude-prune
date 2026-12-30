@@ -72,7 +72,7 @@ chatgpt.com chats.
    return it to Node or log it. Same login rules as rule 7; a missing login on one site
    must not abort the other site's prune.
 
-11. **`--all`** only switches on the opt-in targets (`--artifacts --stored-sessions --opencode --copilot --chatgpt`). It MUST
+11. **`--all`** only switches on the opt-in targets (`--artifacts --stored-sessions --opencode --copilot --claude-code --chatgpt`). It MUST
    NOT imply `--yes`, `--copilot-vscode` or `--opencode-vacuum`.
 
 12. **Artifacts (`--artifacts`):** opt-in only, never part of a default run -- the delete is permanent
@@ -86,7 +86,13 @@ chatgpt.com chats.
    irreversible request that covers ALL server-side copies of Claude Code sessions; it cannot be
    filtered. Never send it without `--yes`, not even to test the endpoint.
 
-14. **Age flags** go through `days()`, which exits 1 on anything but a number. Never parse one with a
+14. **Claude Code local transcripts (`--claude-code`):** opt-in only. Only entries of a project folder
+   named after a session uuid are deleted, plus that session's `file-history/` and `session-env/`.
+   `memory/` and anything unrecognized there MUST stay. Sessions listed in any config folder's
+   `sessions/*.json` and `$CLAUDE_CODE_SESSION_ID` are NEVER targets, whatever their age; if that
+   registry cannot be read, nothing is deleted.
+
+15. **Age flags** go through `days()`, which exits 1 on anything but a number. Never parse one with a
    bare `Number()`: `NaN` makes every session count as old.
 
 ## API notes (learned empirically, keep current)
@@ -173,6 +179,12 @@ chatgpt.com chats.
   Per-session diffs live in
   `storage/session_diff/<ses_….json>`. `time_updated` is epoch ms. All `session_id`
   columns are indexed.
+- Claude Code local store (empirically, this install, 2026-12-30): `<config>/projects/<cwd slug>/`
+  holds `<uuid>.jsonl` (transcript), `<uuid>/` (`subagents/`, `tool-results/`, `archived.json`, ...),
+  `<uuid>.desktop-released.json` (Claude Desktop marker), `memory/` and `sessions-index.json`.
+  Open sessions: `<config>/sessions/<pid>.json` with `sessionId`. Config folders seen: `~/.claude`
+  and a `CLAUDE_CONFIG_DIR` of `~/.claude-terminal`. `~/.claude/transcripts/ses_*.jsonl` is not
+  written by Claude Code and is left alone.
 - Copilot CLI store (empirically, this install): SQLite at `~/.copilot/session-store.db`,
   WAL mode. Table `sessions` (id=uuid, `updated_at` ISO-8601 string) + children
   `turns`, `checkpoints`, `session_files`, `session_refs`, `forge_trajectory_events`,
