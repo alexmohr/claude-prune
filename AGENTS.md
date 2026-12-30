@@ -86,6 +86,9 @@ chatgpt.com chats.
    irreversible request that covers ALL server-side copies of Claude Code sessions; it cannot be
    filtered. Never send it without `--yes`, not even to test the endpoint.
 
+14. **Age flags** go through `days()`, which exits 1 on anything but a number. Never parse one with a
+   bare `Number()`: `NaN` makes every session count as old.
+
 ## API notes (learned empirically, keep current)
 
 - Org discovery: `GET /api/organizations` → `[0].uuid`.

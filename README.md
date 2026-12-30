@@ -135,7 +135,7 @@ For ChatGPT the line is prefixed `CHATGPT:` and asks for `--chatgpt --visible`.
 
 ## Exit codes
 
-`0` ok · `2` not logged in (run `--visible`) · `3` Chrome/CDP/API failure (see report)
+`0` ok · `1` bad usage (e.g. an age that is not a number) · `2` not logged in (run `--visible`) · `3` Chrome/CDP/API failure (see report)
 
 ## Safety notes
 

@@ -29,7 +29,7 @@
 //                              #   (still a dry-run without --yes)
 //
 // No npm deps. Node >= 22. Google Chrome at /Applications (override with PRUNE_CHROME).
-// Exit codes: 0 ok, 2 not logged in (run --visible), 3 chrome/cdp problem.
+// Exit codes: 0 ok, 1 bad usage, 2 not logged in (run --visible), 3 chrome/cdp problem.
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -53,14 +53,23 @@ const SKIP_CHATS = argv.includes('--no-chats');
 const SKIP_SESSIONS = argv.includes('--no-sessions');
 const KEEP = (argv.find(a => a.startsWith('--keep=')) || '').replace(/^--keep=/, '').split(',').map(s => s.trim()).filter(Boolean);
 const IDS_FILE = (argv.find(a => a.startsWith('--ids=')) || '').replace(/^--ids=/, '');
-const SESS_MAX_AGE = argv.some(a => a.startsWith('--sessions-older-than=')) ? Number(argv.find(a => a.startsWith('--sessions-older-than=')).replace(/^--sessions-older-than=/, '')) : null;
+// A bad or misplaced value must stop the run: NaN makes every age comparison false, which would
+// select everything, and "--flag 30" without the "=" would silently fall back to the default.
+const days = (flag, fallback) => {
+  const arg = argv.find(a => a === flag || a.startsWith(flag + '='));
+  if (arg === undefined) return fallback;
+  const value = arg.slice(flag.length + 1);
+  if (!/^\d+(\.\d+)?$/.test(value)) { console.error(`${flag} needs a number of days, e.g. ${flag}=10 (got "${arg}")`); process.exit(1); }
+  return Number(value);
+};
+const SESS_MAX_AGE = days('--sessions-older-than', null);
 const OPENCODE = ALL || argv.includes('--opencode');           // also prune the local OpenCode session store (no browser)
 const OPENCODE_VACUUM = argv.includes('--opencode-vacuum');
-const OC_MAX_AGE = argv.some(a => a.startsWith('--opencode-older-than=')) ? Number(argv.find(a => a.startsWith('--opencode-older-than=')).replace(/^--opencode-older-than=/, '')) : 10;
+const OC_MAX_AGE = days('--opencode-older-than', 10);
 const OC_DB = process.env.PRUNE_OPENCODE_DB || path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'opencode', 'opencode.db');
 const COPILOT = ALL || argv.includes('--copilot');            // also prune the local GitHub Copilot CLI store (~/.copilot)
 const CP_VSCODE = argv.includes('--copilot-vscode');   //   + old Copilot Chat sessions from VS Code workspaceStorage
-const CP_MAX_AGE = argv.some(a => a.startsWith('--copilot-older-than=')) ? Number(argv.find(a => a.startsWith('--copilot-older-than=')).replace(/^--copilot-older-than=/, '')) : 10;
+const CP_MAX_AGE = days('--copilot-older-than', 10);
 const CP_DB = process.env.PRUNE_COPILOT_DB || path.join(os.homedir(), '.copilot', 'session-store.db');
 const CP_HOME = path.dirname(CP_DB);
 const ARTIFACTS = ALL || argv.includes('--artifacts');        // also prune the user's own published claude.ai artifacts
